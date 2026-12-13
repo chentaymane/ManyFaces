@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import subprocess
 import threading
 import time
 from contextlib import asynccontextmanager
@@ -19,6 +20,7 @@ from pydantic import BaseModel, Field, StrictBool
 from . import __version__, config, cookies as cookie_store, db, fingerprint as fp_gen, proxy as proxy_mod
 from . import android as android_engine
 from . import browser as browser_mod
+from . import storage
 from .browser import manager, BrowserError, DisplayFitError
 from .models import (
     FingerprintModel,
@@ -458,8 +460,18 @@ def _live_status(profile: Profile) -> tuple[str, Optional[str]]:
     return mgr.status(profile.id), mgr.error(profile.id)
 
 
-def _with_status(profile: Profile) -> dict[str, Any]:
-    d = profile.model_dump()
+_SUMMARY_FIELDS = {
+    "id": True, "name": True, "tags": True, "notes": True, "engine": True,
+    "created_at": True, "updated_at": True, "account_status": True, "proxy_mode": True,
+    "proxy": {"type", "host", "port"},
+    "fingerprint": {"os", "is_mobile", "device_name", "screen_width", "screen_height", "language", "timezone"},
+}
+
+
+def _with_status(profile: Profile, *, summary: bool = False) -> dict[str, Any]:
+    d = profile.model_dump(include=_SUMMARY_FIELDS if summary else None)
+    if summary:
+        d["proxy_pool_count"] = len(profile.proxy_pool)
     st, err = _live_status(profile)
     d["status"] = st
     d["running"] = st in ("running", "launching")
@@ -468,8 +480,24 @@ def _with_status(profile: Profile) -> dict[str, Any]:
 
 
 @app.get("/api/profiles")
-def list_profiles() -> list[dict[str, Any]]:
-    return [_with_status(p) for p in db.list_all()]
+def list_profiles(summary: bool = False) -> list[dict[str, Any]]:
+    return [_with_status(p, summary=summary) for p in db.list_all()]
+
+
+_storage_lock = threading.Lock()
+
+
+@app.post("/api/profile-storage")
+def profile_storage() -> dict[str, storage.Usage]:
+    """Measure only directories belonging to locally saved profiles."""
+    if not _storage_lock.acquire(blocking=False):
+        raise HTTPException(409, "A storage scan is already running. Try again shortly.")
+    try:
+        return storage.scan(db.profile_ids())
+    except subprocess.TimeoutExpired as exc:
+        raise HTTPException(503, "Storage scan timed out. Try again when the disk is less busy.") from exc
+    finally:
+        _storage_lock.release()
 
 
 @app.get("/api/profile-statuses")

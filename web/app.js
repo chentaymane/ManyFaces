@@ -5,7 +5,10 @@ let editingId = null;      // null => creating new
 let proxyMode = "manual";  // manual | random | rotate
 let allProfiles = [];      // cache for client-side search
 let searchText = new Map();
+let matchingProfiles = [];
 let visibleProfiles = [];
+let pageIndex = 0;
+let pageSize = 50;
 
 async function api(path, opts = {}) {
   const res = await fetch(path, { headers: { "Content-Type": "application/json" }, ...opts });
@@ -68,7 +71,7 @@ function deviceCell(fp) {
 
 function proxyCell(p) {
   if (p.proxy_mode && p.proxy_mode !== "manual") {
-    const n = (p.proxy_pool || []).length;
+    const n = p.proxy_pool_count;
     return `<span class="badge mode">${p.proxy_mode}</span> <span class="sub">${n} prox${n === 1 ? "y" : "ies"}</span>`;
   }
   if (p.proxy && p.proxy.host) {
@@ -84,15 +87,22 @@ const accountLabels = { active: "Active", warming: "Warming", limited: "Limited"
 const nameCollator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
 let activeFilter = "all";
 let accountFilter = "all";
+let activeTag = null;
 let sortOrder = "newest";
+let folderSizes = null;
+let scanningStorage = false;
+let storageTime = "";
+let previousSort = "newest";
 try {
   const saved = JSON.parse(localStorage.getItem("manyfaces-view") || "{}");
   if (["all", "running", "stopped", "error", "android", "chromium", "camoufox"].includes(saved.filter)) activeFilter = saved.filter;
   if (Object.hasOwn(accountLabels, saved.account)) accountFilter = saved.account;
   if (["newest", "oldest", "name", "updated"].includes(saved.sort)) sortOrder = saved.sort;
+  if ([25, 50, 100].includes(saved.pageSize)) pageSize = saved.pageSize;
 } catch (_) { /* local storage can be disabled */ }
 function saveView() {
-  try { localStorage.setItem("manyfaces-view", JSON.stringify({ filter: activeFilter, account: accountFilter, sort: sortOrder })); } catch (_) {}
+  const sort = sortOrder === "size" ? previousSort : sortOrder;
+  try { localStorage.setItem("manyfaces-view", JSON.stringify({ filter: activeFilter, account: accountFilter, sort, pageSize })); } catch (_) {}
 }
 
 // Host display facts for headful launches: fit_limit is the workarea (monitor px)
@@ -115,7 +125,75 @@ function statusPill(p) {
   return `<span class="pill off"><span class="dot"></span>stopped</span>`;
 }
 
+function formatSize(bytes) {
+  const units = ["B", "KiB", "MiB", "GiB", "TiB"];
+  let unit = 0;
+  while (bytes >= 1024 && unit < units.length - 1) {
+    bytes /= 1024;
+    unit++;
+  }
+  return `${bytes.toLocaleString(undefined, { maximumFractionDigits: 1 })} ${units[unit]}`;
+}
+
+function renderStorageSummary() {
+  $("#storage-report").hidden = !folderSizes;
+  $("#hide-storage").hidden = !folderSizes;
+  $("#size-sort").hidden = !folderSizes;
+  $("#scan-storage").disabled = scanningStorage || !allProfiles.length;
+  $("#scan-storage").textContent = scanningStorage ? "Measuring…" : (folderSizes ? "Refresh sizes" : "Check storage");
+  $("#hide-storage").disabled = scanningStorage;
+  if (!folderSizes) return 0;
+  let total = 0, files = 0, incomplete = 0;
+  for (const p of matchingProfiles) {
+    const usage = folderSizes[p.id];
+    if (!usage || usage.partial) incomplete++;
+    if (!usage) continue;
+    total += usage.bytes;
+    files += usage.files;
+  }
+  const scope = matchingProfiles.length === allProfiles.length ? "all profiles" : "matching profiles";
+  $("#storage-total").textContent = `${incomplete ? "At least " : ""}${formatSize(total)}`;
+  $("#storage-detail").textContent = `${files.toLocaleString()} ${files === 1 ? "file" : "files"} across ${scope} · ${storageTime}` +
+    (incomplete ? ` · ${incomplete} incomplete` : "");
+  $("#largest-first").hidden = sortOrder === "size" || !matchingProfiles.length;
+  return total;
+}
+
+function sizeLabel(id, total) {
+  if (!folderSizes) return "";
+  const usage = folderSizes[id];
+  if (!usage) return '<div class="folder-size">Refresh to measure</div>';
+  const size = formatSize(usage.bytes);
+  const count = usage.files.toLocaleString();
+  return `<div class="folder-size" title="${count} ${usage.files === 1 ? "file" : "files"}">
+    <progress aria-hidden="true" max="${total || 1}" value="${usage.bytes}"></progress>
+    ${size}${usage.partial ? " (partial)" : ""}
+  </div>`;
+}
+
+$("#scan-storage").addEventListener("click", async () => {
+  scanningStorage = true;
+  renderStorageSummary();
+  try {
+    folderSizes = await api("/api/profile-storage", { method: "POST" });
+    storageTime = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  } catch (err) {
+    toast(err.message, "err");
+  } finally {
+    scanningStorage = false;
+    applySearch();
+  }
+});
+$("#hide-storage").addEventListener("click", () => {
+  folderSizes = null;
+  if (sortOrder === "size") setSort(previousSort);
+  else applySearch();
+  $("#scan-storage").focus();
+});
+$("#largest-first").addEventListener("click", () => setSort("size"));
+
 function renderList(profiles) {
+  const totalBytes = renderStorageSummary();
   const body = $("#profiles-body");
   if (!profiles.length) {
     const msg = allProfiles.length
@@ -125,11 +203,12 @@ function renderList(profiles) {
     const cf = $("#clear-filter");
     if (cf) cf.onclick = () => {
       activeFilter = "all";
+      activeTag = null;
       accountFilter = $("#account-filter").value = "all";
       $("#search").value = "";
       saveView();
       renderFilters();
-      applySearch();
+      resetPage();
       $("#search").focus();
     };
     $("#empty-create")?.addEventListener("click", () => openEditor(null));
@@ -148,7 +227,12 @@ function renderList(profiles) {
       : `<button class="sm primary" data-act="start" data-id="${p.id}">Launch</button>`;
     return `<tr class="${sel ? "sel" : ""}">
       <td class="col-check"><input type="checkbox" class="row-check" aria-label="Select ${esc(p.name)}" data-id="${p.id}" ${sel ? "checked" : ""} /></td>
-      <td class="profile-cell"><div class="name" title="${esc(p.notes || "")}">${esc(p.name)}</div><div class="sub">${(p.tags || []).map((t) => `<span class="tag">${esc(t)}</span>`).join("")}${fp.screen_width} × ${fp.screen_height}</div></td>
+      <td class="profile-cell">
+        <div class="name" title="${esc(p.notes || "")}">${esc(p.name)}</div>
+        <div class="sub">${(p.tags || []).map((tag) =>
+          `<button class="tag" aria-label="Filter by tag ${esc(tag)}">${esc(tag)}</button>`).join("")}${fp.screen_width} × ${fp.screen_height}</div>
+        ${sizeLabel(p.id, totalBytes)}
+      </td>
       <td class="device-cell">${deviceCell(fp)}<div class="sub">${engineBadge(p.engine)}</div></td>
       <td class="proxy-cell">${proxyCell(p)}</td>
       <td class="locale-cell"><div>${esc(fp.language)}</div><div class="sub">${esc(fp.timezone)}</div></td>
@@ -177,6 +261,7 @@ function renderList(profiles) {
 function currentView() {
   const q = $("#search").value.trim().toLowerCase();
   return allProfiles.filter((p) => {
+    if (activeTag !== null && !p.tags.includes(activeTag)) return false;
     if (accountFilter !== "all" && (p.account_status || "active") !== accountFilter) return false;
     if (activeFilter === "running" && !p.running) return false;
     if (activeFilter === "stopped" && (p.status || "stopped") !== "stopped") return false;
@@ -184,6 +269,10 @@ function currentView() {
     if (["android", "chromium", "camoufox"].includes(activeFilter) && p.engine !== activeFilter) return false;
     return !q || searchText.get(p.id).includes(q);
   }).sort((a, b) => {
+    if (sortOrder === "size") {
+      const difference = (folderSizes[b.id]?.bytes ?? -1) - (folderSizes[a.id]?.bytes ?? -1);
+      return difference || nameCollator.compare(a.name, b.name) || a.id.localeCompare(b.id);
+    }
     if (sortOrder === "name") return nameCollator.compare(a.name, b.name) || a.id.localeCompare(b.id);
     const field = sortOrder === "updated" ? "updated_at" : "created_at";
     const result = (a[field] || "").localeCompare(b[field] || "");
@@ -191,12 +280,54 @@ function currentView() {
   });
 }
 
-function applySearch() {
-  visibleProfiles = currentView();
-  const total = allProfiles.length;
-  const count = visibleProfiles.length === total ? `${total}` : `${visibleProfiles.length} of ${total}`;
-  $("#profile-count").textContent = `${count} profile${total === 1 ? "" : "s"}`;
+const topPager = $(".profile-pager");
+const bottomPager = topPager.cloneNode(true);
+bottomPager.setAttribute("aria-label", "Profile pages below list");
+$(".table-wrap").after(bottomPager);
+for (const pager of [topPager, bottomPager]) {
+  pager.querySelector(".page-size").addEventListener("change", (event) => {
+    pageSize = Number(event.target.value);
+    pageIndex = 0;
+    saveView();
+    renderPage();
+    if (pager === bottomPager) topPager.scrollIntoView();
+  });
+  pager.addEventListener("click", (event) => {
+    const step = event.target.closest("[data-step]");
+    if (!step) return;
+    pageIndex += Number(step.dataset.step);
+    renderPage();
+    if (pager === bottomPager) topPager.scrollIntoView();
+  });
+}
+
+function renderPage() {
+  const total = matchingProfiles.length;
+  const lastPage = Math.max(0, Math.ceil(total / pageSize) - 1);
+  pageIndex = Math.max(0, Math.min(pageIndex, lastPage));
+  const start = pageIndex * pageSize;
+  visibleProfiles = matchingProfiles.slice(start, start + pageSize);
+  for (const pager of [topPager, bottomPager]) {
+    pager.hidden = total <= 25 || (pager === bottomPager && lastPage === 0);
+    pager.querySelector(".page-size").value = pageSize;
+    pager.querySelector(".page-range").textContent = `${start + 1}–${start + visibleProfiles.length} of ${total}`;
+    pager.querySelector('[data-step="-1"]').disabled = pageIndex === 0;
+    pager.querySelector('[data-step="1"]').disabled = pageIndex === lastPage;
+  }
   renderList(visibleProfiles);
+}
+
+function applySearch() {
+  matchingProfiles = currentView();
+  const total = allProfiles.length;
+  const count = matchingProfiles.length === total ? `${total}` : `${matchingProfiles.length} of ${total}`;
+  $("#profile-count").textContent = `${count} profile${total === 1 ? "" : "s"}`;
+  renderPage();
+}
+
+function resetPage() {
+  pageIndex = 0;
+  applySearch();
 }
 
 function renderFilters() {
@@ -212,24 +343,57 @@ function renderFilters() {
   $("#filter-chips").innerHTML = chips
     .filter((c) => ["all", "running", "stopped", "error", activeFilter].includes(c[0]) || c[2] > 0)
     .map(([k, label, n]) => `<button class="chip" aria-pressed="${activeFilter === k}" data-filter="${k}">${label} <span>${n}</span></button>`).join("");
+  if (activeTag !== null) {
+    const clear = document.createElement("button");
+    clear.id = "clear-tag";
+    clear.className = "chip";
+    clear.textContent = `Tag · ${activeTag} ×`;
+    clear.setAttribute("aria-label", `Remove tag filter ${activeTag}`);
+    clear.addEventListener("click", () => {
+      activeTag = null;
+      renderFilters();
+      resetPage();
+      $("#search").focus();
+    });
+    $("#filter-chips").append(clear);
+  }
 }
 
 function syncBulkBar() {
   const n = selected.size;
   $("#bulk-bar").classList.toggle("hidden", n === 0);
-  $("#selected-count").textContent = `${n} selected`;
-  const allSel = visibleProfiles.length > 0 && visibleProfiles.every((p) => selected.has(p.id));
+  const onPage = visibleProfiles.filter((p) => selected.has(p.id)).length;
+  const offPage = n - onPage;
+  $("#selected-count").textContent = `${n} selected` + (offPage ? ` (${offPage} hidden)` : "");
+  const allSel = visibleProfiles.length > 0 && onPage === visibleProfiles.length;
+  const moreMatches = matchingProfiles.length > visibleProfiles.length && allSel &&
+    matchingProfiles.some((p) => !selected.has(p.id));
+  $("#select-matches").hidden = !moreMatches;
+  $("#select-matches").textContent = `Select all ${matchingProfiles.length} matches`;
   $("#head-check").checked = allSel;
   $("#bulk-master").checked = allSel;
-  const partial = !allSel && visibleProfiles.some((p) => selected.has(p.id));
+  const partial = !allSel && onPage > 0;
   $("#head-check").indeterminate = partial;
   $("#bulk-master").indeterminate = partial;
 }
 
+function syncRowSelection() {
+  for (const checkbox of $$(".row-check")) {
+    checkbox.checked = selected.has(checkbox.dataset.id);
+    checkbox.closest("tr").classList.toggle("sel", checkbox.checked);
+  }
+  syncBulkBar();
+}
+
 function toggleSelectAll(on) {
   visibleProfiles.forEach((p) => (on ? selected.add(p.id) : selected.delete(p.id)));
-  renderList(visibleProfiles);
+  syncRowSelection();
 }
+
+$("#select-matches").addEventListener("click", () => {
+  matchingProfiles.forEach((p) => selected.add(p.id));
+  syncBulkBar();
+});
 
 let profileLoad = null;
 let reloadQueued = false;
@@ -238,8 +402,13 @@ let profilesLoaded = false;
 async function refreshProfiles() {
   profileLoadAt = Date.now();
   try {
-    const profiles = await api("/api/profiles");
-    if (profilesLoaded && JSON.stringify(profiles) === JSON.stringify(allProfiles)) return;
+    const profiles = await api("/api/profiles?summary=true");
+    // Persistent edits always update updated_at. Session state changes independently.
+    if (profilesLoaded && profiles.length === allProfiles.length && profiles.every((p, index) => {
+      const current = allProfiles[index];
+      return p.id === current.id && p.updated_at === current.updated_at &&
+        p.status === current.status && p.launch_error === current.launch_error;
+    })) return;
     allProfiles = profiles;
     searchText = new Map(profiles.map((p) => {
       const fp = p.fingerprint;
@@ -248,6 +417,7 @@ async function refreshProfiles() {
     }));
     // Drop selections for profiles that no longer exist.
     for (const id of selected) if (!searchText.has(id)) selected.delete(id);
+    if (!allProfiles.some((p) => p.tags.includes(activeTag))) activeTag = null;
     profilesLoaded = true;
     renderFilters();
     applySearch();
@@ -272,19 +442,35 @@ async function loadProfiles() {
   try { await profileLoad; } finally { profileLoad = null; }
 }
 
+function setSort(order) {
+  if (order === "size" && sortOrder !== "size") previousSort = sortOrder;
+  sortOrder = order;
+  $("#sort-order").value = order;
+  saveView();
+  resetPage();
+}
+
 $("#sort-order").value = sortOrder;
-$("#sort-order").addEventListener("change", (e) => { sortOrder = e.target.value; saveView(); applySearch(); });
+$("#sort-order").addEventListener("change", (e) => setSort(e.target.value));
 $("#account-filter").value = accountFilter;
-$("#account-filter").addEventListener("change", (e) => { accountFilter = e.target.value; saveView(); applySearch(); });
-$("#search").addEventListener("input", applySearch);
+$("#account-filter").addEventListener("change", (e) => { accountFilter = e.target.value; saveView(); resetPage(); });
+$("#search").addEventListener("input", resetPage);
 $("#head-check").addEventListener("change", (e) => toggleSelectAll(e.target.checked));
 $("#bulk-master").addEventListener("change", (e) => toggleSelectAll(e.target.checked));
 $("#filter-chips").addEventListener("click", (e) => {
   const b = e.target.closest("[data-filter]"); if (!b) return;
   activeFilter = b.dataset.filter;
   saveView();
-  $$("#filter-chips button").forEach((chip) => chip.setAttribute("aria-pressed", chip === b));
-  applySearch();
+  $$("#filter-chips [data-filter]").forEach((chip) => chip.setAttribute("aria-pressed", chip === b));
+  resetPage();
+});
+$("#profiles-body").addEventListener("click", (e) => {
+  const tag = e.target.closest(".tag");
+  if (!tag) return;
+  activeTag = tag.textContent;
+  renderFilters();
+  resetPage();
+  $("#clear-tag").focus();
 });
 $("#profiles-body").addEventListener("change", async (e) => {
   const control = e.target;
@@ -312,7 +498,7 @@ $("#profiles-body").addEventListener("change", async (e) => {
 $("#bulk-bar").addEventListener("click", async (e) => {
   const b = e.target.closest("[data-bulk]"); if (!b) return;
   const act = b.dataset.bulk;
-  if (act === "clear") { selected.clear(); renderList(visibleProfiles); return; }
+  if (act === "clear") { selected.clear(); syncRowSelection(); return; }
   const ids = [...selected];
   if (!ids.length) return;
   if (act === "export") {

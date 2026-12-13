@@ -44,9 +44,24 @@ body > header {
 
 main { padding: 32px 24px 60px; max-width: 1248px; margin: 0 auto; }
 
-.profile-heading { margin-bottom: 20px; }
+.profile-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 20px; }
 .profile-heading h2 { margin: 0; font-size: 28px; font-weight: 650; letter-spacing: -.03em; }
 .profile-heading .count { margin: 3px 0 0; color: var(--muted); }
+.storage-tools { display: flex; gap: 8px; flex-wrap: wrap; }
+#storage-report:not([hidden]) {
+  display: flex; align-items: center; gap: 8px 16px; flex-wrap: wrap; margin-bottom: 16px;
+  padding: 12px 16px; background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius);
+}
+#storage-total { font-size: 16px; font-variant-numeric: tabular-nums; }
+#storage-detail { color: var(--muted); font-size: 13px; flex: 1 1 200px; }
+.folder-size { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 12px; margin-top: 4px; }
+.folder-size progress { width: 72px; max-width: 40%; height: 7px; accent-color: var(--accent); }
+.profile-pager:not([hidden]) {
+  display: flex; align-items: center; justify-content: flex-end; gap: 8px 16px;
+  flex-wrap: wrap; margin: 14px 0; color: var(--muted); font-size: 13px;
+}
+.profile-pager .page-size { min-width: 0; padding: 5px 8px; }
+.page-range { font-variant-numeric: tabular-nums; }
 
 .toolbar { display: flex; align-items: center; gap: 12px; margin-bottom: 16px; flex-wrap: wrap; }
 .toolbar .chips { flex-basis: 100%; }
@@ -267,7 +282,9 @@ legend { color: var(--text); font-size: 12.5px; font-weight: 600; padding: 0 8px
 @keyframes indet { from { margin-left: -35%; } to { margin-left: 100%; } }
 
 /* tags under the profile name */
-.tag { display: inline-block; background: var(--accent-soft); color: #c7c9ff; border-radius: 6px; padding: 0 6px; font-size: 11px; margin-right: 4px; }
+.tag { display: inline-block; background: var(--accent-soft); color: #c7c9ff; border: 0; border-radius: 6px; padding: 0 6px; font-size: 11px; margin-right: 4px; overflow-wrap: anywhere; }
+.tag:hover { text-decoration: underline; }
+#clear-tag { overflow-wrap: anywhere; text-align: left; }
 
 /* ----------------------------------------------------------------- toast ---- */
 .toast { position: fixed; bottom: 24px; right: 24px; background: var(--panel-2); border: 1px solid var(--border-2); border-radius: 10px; padding: 13px 18px; z-index: 60; box-shadow: 0 10px 34px rgba(0,0,0,.5); max-width: min(380px, calc(100% - 32px)); overflow-wrap: anywhere; }
@@ -317,6 +334,9 @@ legend { color: var(--text); font-size: 12.5px; font-weight: 600; padding: 0 8px
   .profile-heading h2 { font-size: 24px; }
   .search-wrap { flex-basis: 100%; }
   .sort-wrap { justify-content: space-between; width: 100%; }
+  .profile-pager .sort-wrap { width: auto; }
+  .profile-pager:not([hidden]) { justify-content: space-between; gap: 8px; }
+  .storage-tools button { padding: 6px 9px; font-size: 13px; }
   .engine-banner { flex-direction: column; align-items: stretch; }
   .bulk-bar { flex-wrap: wrap; }
   .modal-head, .modal-body, .modal-foot { padding: 14px; }

@@ -121,6 +121,22 @@ class ApiTests(IsolatedData):
         self.assertEqual(result.json(), {"browser": {"desk-id": ["running", None]},
                                          "android": {"phone-id": ["error", "Emulator closed"]}})
 
+    def test_profile_summary_only_returns_dashboard_fields(self):
+        proxy = Proxy(host="proxy.example", port=443, username="demo", password="example")
+        saved = db.create(Profile(name="QA", tags=["Team"], notes="Check", proxy=proxy,
+                                  proxy_mode="rotate", proxy_pool=[proxy, proxy]))
+        summary, = self.client.get("/api/profiles?summary=true").json()
+        full, = self.client.get("/api/profiles").json()
+        self.assertEqual(summary["id"], saved.id)
+        self.assertEqual(summary["proxy_pool_count"], 2)
+        self.assertEqual(summary["proxy"], {"type": "http", "host": "proxy.example", "port": 443})
+        self.assertNotIn("proxy_pool", summary)
+        self.assertNotIn("fonts", summary["fingerprint"])
+        self.assertNotIn("start_url", summary)
+        self.assertEqual(summary["notes"], "Check")
+        self.assertEqual(full, self.client.get(f"/api/profiles/{saved.id}").json())
+        self.assertEqual(full["proxy_pool"], [proxy.model_dump(), proxy.model_dump()])
+
     def test_stop_and_delete_missing_profile_have_no_side_effects(self):
         with patch.object(api.manager, "stop") as stop, patch.object(api.android_engine, "delete_avd") as delete:
             self.assertEqual(self.client.post("/api/profiles/missing/stop").status_code, 404)

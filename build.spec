@@ -8,6 +8,7 @@
 #   pyinstaller build.spec --noconfirm
 
 import sys
+from pathlib import Path
 
 from PyInstaller.utils.hooks import collect_all, collect_data_files, collect_submodules
 
@@ -16,6 +17,9 @@ _icon = "assets/icon.ico" if sys.platform == "win32" else None
 
 datas = [("web", "web")]
 binaries = []
+storage_helper = Path("build/bin") / ("manyfaces-storage.exe" if sys.platform == "win32" else "manyfaces-storage")
+if storage_helper.is_file():
+    binaries.append((str(storage_helper), "."))
 hiddenimports = []
 
 # Packages that ship data files and/or dynamic submodules. Camoufox 0.5+ generates

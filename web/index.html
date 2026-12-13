@@ -41,7 +41,16 @@
         <h2 id="profiles-title">Profiles</h2>
         <p id="profile-count" class="count" aria-live="polite"></p>
       </div>
+      <div class="storage-tools">
+        <button id="scan-storage" class="ghost" aria-controls="storage-report" disabled>Check storage</button>
+        <button id="hide-storage" class="ghost" hidden>Hide sizes</button>
+      </div>
     </section>
+    <div id="storage-report" role="status" hidden>
+      <strong id="storage-total"></strong>
+      <span id="storage-detail"></span>
+      <button id="largest-first" class="sm">Largest first</button>
+    </div>
 
     <div class="toolbar">
       <div class="search-wrap">
@@ -55,6 +64,7 @@
           <option value="oldest">Oldest first</option>
           <option value="name">Name A–Z</option>
           <option value="updated">Recently updated</option>
+          <option id="size-sort" value="size" hidden>Largest first</option>
         </select>
       </label>
       <label class="sort-wrap">
@@ -70,10 +80,26 @@
       <div class="chips" id="filter-chips" role="group" aria-label="Filter profiles"></div>
     </div>
 
+    <nav class="profile-pager" aria-label="Profile pages" hidden>
+      <label class="sort-wrap">Rows
+        <select class="page-size">
+          <option>25</option>
+          <option selected>50</option>
+          <option>100</option>
+        </select>
+      </label>
+      <span class="page-range" aria-live="polite"></span>
+      <div>
+        <button class="sm ghost" data-step="-1">Previous</button>
+        <button class="sm ghost" data-step="1">Next</button>
+      </div>
+    </nav>
+
     <!-- Bulk-action bar: appears when one or more rows are selected -->
     <div id="bulk-bar" class="bulk-bar hidden">
       <label class="sel-all"><input type="checkbox" id="bulk-master" /> <span id="selected-count">0 selected</span></label>
       <div class="bulk-actions">
+        <button id="select-matches" class="sm ghost" hidden></button>
         <button data-bulk="launch" class="sm primary">Launch</button>
         <button data-bulk="stop" class="sm">Stop</button>
         <button data-bulk="randomize" class="sm">Randomize</button>

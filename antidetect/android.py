@@ -461,6 +461,10 @@ def _avd_name(profile_id: str) -> str:
     return "mf_" + profile_id.replace("-", "")[:20]
 
 
+def avd_directory(profile_id: str) -> Path:
+    return avd_home() / f"{_avd_name(profile_id)}.avd"
+
+
 def _free_port() -> int:
     """Emulator console ports must be even, 5554–5682."""
     for port in range(5554, 5682, 2):
@@ -545,7 +549,7 @@ def delete_avd(profile_id: str) -> None:
     """
     name = _avd_name(profile_id)
     home = avd_home()
-    for path in (home / f"{name}.avd", home / f"{name}.ini", home / f"{name}.boot.log"):
+    for path in (avd_directory(profile_id), home / f"{name}.ini", home / f"{name}.boot.log"):
         try:
             if path.is_dir():
                 shutil.rmtree(path, ignore_errors=True)

@@ -175,9 +175,53 @@ class DashboardTests(IsolatedData):
                 dialog = page.get_by_role("dialog", name="New Profile")
                 self.assertLessEqual(dialog.bounding_box()["width"], 390)
                 page.keyboard.press("Escape")
+                self.check_paging_and_storage(page, output)
                 self.assertEqual(errors, [])
                 browser.close()
         finally:
             server.should_exit = True
             thread.join(timeout=15)
         self.assertFalse(thread.is_alive())
+
+    def check_paging_and_storage(self, page, output):
+        from antidetect import config, db
+        from antidetect.models import Profile
+
+        for i in range(53):
+            profile = db.create(Profile(name=f"Test {i:02}", tags=["QA"] if i % 2 else ["Release"]))
+        (config.profile_data_dir(profile.id) / "example").write_bytes(bytes(2048))
+        page.evaluate("loadProfiles()")
+        self.assertEqual(page.locator(".row-check").count(), 50)
+        pager = page.locator(".profile-pager").first
+        pager.get_by_role("button", name="Next").click()
+        self.assertEqual(page.locator(".row-check").count(), 6)
+        page.locator(".row-check").last.check()
+        page.fill("#search", "Profile 2")
+        self.assertIn("1 hidden", page.locator("#selected-count").inner_text())
+        page.fill("#search", "")
+        page.locator("#head-check").check()
+        page.get_by_role("button", name="Select all 56 matches").click()
+        self.assertIn("56 selected", page.locator("#selected-count").inner_text())
+        page.get_by_role("button", name="Clear selection").click()
+        page.get_by_role("button", name="Filter by tag QA", exact=True).first.click()
+        self.assertEqual(page.locator(".row-check").count(), 27)
+        page.get_by_role("button", name="Remove tag filter QA").click()
+        pager.locator(".page-size").select_option("25")
+        page.reload()
+        page.wait_for_function("document.querySelectorAll('.row-check').length === 25")
+        page.get_by_role("button", name="Check storage").click()
+        page.locator("#storage-total").wait_for()
+        self.assertEqual(page.locator("#storage-total").inner_text(), "2 KiB")
+        page.get_by_role("button", name="Largest first").click()
+        self.assertEqual(page.locator("#profiles-body .name").first.inner_text(), "Test 52")
+        self.assertEqual(page.locator(".folder-size").first.inner_text(), "2 KiB")
+        self.assertLessEqual(page.evaluate("document.documentElement.scrollWidth"), 390)
+        page.screenshot(path=str(output / "storage-mobile.png"))
+        page.set_viewport_size({"width": 1280, "height": 840})
+        page.screenshot(path=str(output / "storage-desktop.png"))
+        page.fill("#search", "Profile 2")
+        self.assertEqual(page.locator("#storage-total").inner_text(), "0 B")
+        page.fill("#search", "")
+        page.get_by_role("button", name="Hide sizes").click()
+        self.assertEqual(page.locator("#sort-order").input_value(), "name")
+        self.assertEqual(page.locator(".folder-size").count(), 0)

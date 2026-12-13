@@ -63,7 +63,17 @@ HTTP/HTTPS proxies.
   Filter by status or engine and sort by name, creation, or last update. The
   dashboard remembers your filter and sort choices in the current browser.
   Set an account status from the profile row and filter by it alongside browser
-  status or engine.
+  status or engine. Click a tag to filter by that exact tag.
+- **Page through results.** Choose 25, 50, or 100 rows per page. Search covers
+  every page. The header checkbox selects the current page. Use **Select all
+  matches** to extend the selection across pages. The selection count includes
+  any profiles hidden by pagination or filters.
+- **Check storage.** Select **Check storage** to measure local profile and Android
+  device folders. Filter the list to see totals for matching profiles, or choose
+  **Largest first** to find the largest folders. **Refresh sizes** repeats the
+  scan. The figures use logical file sizes, so sparse files and shared storage
+  can make them differ from allocated disk space. A partial result means some
+  files or folders could not be measured.
 - **Manage profiles.** Launch, stop, or edit a profile from its row. **More**
   contains cookie tools, cloning, randomization, and deletion. On smaller
   screens, each profile appears as a card with the same controls.
@@ -82,6 +92,15 @@ Metadata lives in `~/.antidetect/antidetect.db`, with browser data under
 ## Build and package
 
 Build on the target operating system.
+
+The optional Go scanner measures up to four profiles concurrently. With Go 1.22
+or newer, build it from the repository root before running the app or packaging
+it with PyInstaller. ManyFaces automatically uses the binary in `build/bin/`
+and falls back to Python when it is unavailable.
+
+```sh
+go build -trimpath -o ./build/bin/ ./cmd/manyfaces-storage
+```
 
 ```sh
 python -m pip install pyinstaller
@@ -128,6 +147,7 @@ interactive API documentation at `/docs`.
 ```sh
 python -m unittest discover -s tests -v
 node --check web/app.js
+go test ./...
 ```
 
 To include the Chromium dashboard check, install the Playwright browser and

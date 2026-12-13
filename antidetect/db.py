@@ -71,6 +71,11 @@ def list_all() -> list[Profile]:
     return [Profile.model_validate_json(r["data"]) for r in rows]
 
 
+def profile_ids() -> list[str]:
+    with _connect() as conn:
+        return [row["id"] for row in conn.execute("SELECT id FROM profiles")]
+
+
 def get(profile_id: str) -> Optional[Profile]:
     with _connect() as conn:
         row = conn.execute("SELECT data FROM profiles WHERE id = ?", (profile_id,)).fetchone()
