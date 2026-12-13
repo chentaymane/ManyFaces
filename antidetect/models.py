@@ -18,6 +18,7 @@ ProxyMode = Literal["manual", "random", "rotate"]
 #               a spoof. Requires the one-click Android SDK install (see android.py).
 Engine = Literal["camoufox", "chromium", "android"]
 OperatingSystem = Literal["windows", "macos", "linux", "android", "ios"]
+AccountStatus = Literal["active", "warming", "limited", "banned"]
 
 
 class ProfileFields(BaseModel):
@@ -109,6 +110,7 @@ class Profile(ProfileFields):
     name: str
     notes: str = ""
     tags: list[str] = Field(default_factory=list)
+    account_status: AccountStatus = "active"
     start_url: str = "about:blank"
     engine: Engine = "camoufox"    # browser engine to launch (see Engine above)
     proxy: Proxy = Field(default_factory=Proxy)
@@ -149,6 +151,7 @@ class ProfileCreate(ProfileFields):
     name: str
     notes: str = ""
     tags: list[str] = Field(default_factory=list)
+    account_status: AccountStatus = "active"
     start_url: str = "about:blank"
     engine: Engine = "camoufox"
     proxy: Optional[Proxy] = None
@@ -175,6 +178,7 @@ class ProfileCreate(ProfileFields):
             name=self.name,
             notes=self.notes,
             tags=self.tags,
+            account_status=self.account_status,
             start_url=self.start_url,
             engine=self.engine,
             proxy=self.proxy or Proxy(),
@@ -198,6 +202,7 @@ class ProfileUpdate(ProfileFields):
     name: Optional[str] = None
     notes: Optional[str] = None
     tags: Optional[list[str]] = None
+    account_status: Optional[AccountStatus] = None
     start_url: Optional[str] = None
     engine: Optional[Engine] = None
     proxy: Optional[Proxy] = None

@@ -57,12 +57,22 @@
           <option value="updated">Recently updated</option>
         </select>
       </label>
+      <label class="sort-wrap">
+        <span>Account status</span>
+        <select id="account-filter">
+          <option value="all">All accounts</option>
+          <option value="active">Active</option>
+          <option value="warming">Warming</option>
+          <option value="limited">Limited</option>
+          <option value="banned">Banned</option>
+        </select>
+      </label>
       <div class="chips" id="filter-chips" role="group" aria-label="Filter profiles"></div>
     </div>
 
     <!-- Bulk-action bar: appears when one or more rows are selected -->
     <div id="bulk-bar" class="bulk-bar hidden">
-      <label class="sel-all"><input type="checkbox" id="bulk-master" /> <span id="bulk-count">0 selected</span></label>
+      <label class="sel-all"><input type="checkbox" id="bulk-master" /> <span id="selected-count">0 selected</span></label>
       <div class="bulk-actions">
         <button data-bulk="launch" class="sm primary">Launch</button>
         <button data-bulk="stop" class="sm">Stop</button>
@@ -80,11 +90,11 @@
             <th class="col-check"><label><input type="checkbox" id="head-check" aria-label="Select all visible profiles" /><span class="select-label">Select visible profiles</span></label></th>
             <th>Name</th><th>Device</th><th>Proxy</th>
             <th class="locale-cell">Locale</th>
-            <th>Status</th><th class="actions-heading">Actions</th>
+            <th>Account</th><th>Status</th><th class="actions-heading">Actions</th>
           </tr>
         </thead>
         <tbody id="profiles-body">
-          <tr><td colspan="7" class="empty">Loading…</td></tr>
+          <tr><td colspan="8" class="empty">Loading…</td></tr>
         </tbody>
       </table>
     </div>
@@ -152,6 +162,17 @@
 
           <!-- Manual: single proxy -->
           <div id="proxy-manual">
+            <div class="row">
+              <div class="field">
+                <label for="f-proxy-line">Proxy address</label>
+                <input id="f-proxy-line" type="password" spellcheck="false" autocomplete="off"
+                       placeholder="Paste a full proxy address" aria-describedby="proxy-paste-hint" />
+              </div>
+              <div class="field btn-field">
+                <button id="apply-proxy" type="button">Apply proxy</button>
+              </div>
+            </div>
+            <p class="hint" id="proxy-paste-hint" role="status">Use host:port, host:port:user:pass, or a proxy URL.</p>
             <div class="row">
               <div class="field small">
                 <label for="f-ptype">Type</label>

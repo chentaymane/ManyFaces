@@ -68,6 +68,11 @@ main { padding: 32px 24px 60px; max-width: 1248px; margin: 0 auto; }
   padding: 9px 12px 9px 36px; color: var(--text); font: inherit; width: 100%;
 }
 .search:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.account-status { max-width: 100%; color-scheme: dark; color: var(--text); background: var(--panel); border: 1px solid var(--border-2); border-radius: 6px; padding: 5px 7px; font: inherit; font-size: 12px; }
+.account-status[data-status="limited"], .account-status[data-status="warming"] { color: #facc75; }
+.account-status[data-status="banned"] { color: #fca5a5; }
+#proxy-paste-hint { margin: 0 0 12px; }
+#apply-proxy { white-space: nowrap; }
 
 /* ------------------------------------------------------------- bulk bar ----- */
 .bulk-bar {
@@ -297,7 +302,8 @@ legend { color: var(--text); font-size: 12.5px; font-weight: 600; padding: 0 8px
   #profiles .status-cell { grid-column: 4; grid-row: 1; justify-self: end; }
   #profiles .device-cell { grid-column: 2; grid-row: 2; }
   #profiles .proxy-cell { grid-column: 3 / -1; grid-row: 2; }
-  #profiles td.locale-cell { grid-column: 2 / -1; grid-row: 3; display: flex; flex-wrap: wrap; gap: 6px; font-size: 12px; color: var(--muted); }
+  #profiles td.locale-cell { grid-column: 2 / 4; grid-row: 3; display: flex; flex-wrap: wrap; gap: 6px; font-size: 12px; color: var(--muted); }
+  #profiles .account-cell { grid-column: 4; grid-row: 3; justify-self: end; }
   #profiles .actions-cell { grid-column: 1 / -1; width: auto; padding-top: 10px; border-top: 1px solid var(--border); }
   #profiles .actions { justify-content: flex-end; }
   #profiles .empty { grid-column: 1 / -1; padding: 24px 12px; }

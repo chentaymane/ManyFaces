@@ -93,6 +93,34 @@ class ApiTests(IsolatedData):
             self.assertEqual(self.client.patch(f"/api/profiles/{profile.id}", json={"engine": "android"}).status_code, 409)
             self.assertEqual(self.client.post(f"/api/profiles/{profile.id}/randomize-all", json={}).status_code, 409)
 
+    def test_account_status_defaults_persists_and_can_be_updated_while_running(self):
+        profile = db.create(Profile(name="Test"))
+        path = f"/api/profiles/{profile.id}"
+        with db._connect() as connection:
+            # Simulate a profile saved before account status existed.
+            saved = profile.model_dump(exclude={"account_status"})
+            connection.execute("UPDATE profiles SET data = ? WHERE id = ?", (json.dumps(saved), profile.id))
+        self.assertEqual(self.client.get(path).json()["account_status"], "active")
+        with patch.object(api.manager, "status", return_value="running"):
+            self.assertEqual(self.client.patch(path, json={"account_status": "limited", "name": "Other"}).status_code, 409)
+            updated = self.client.patch(path, json={"account_status": "limited"})
+        self.assertEqual(updated.status_code, 200)
+        self.assertEqual(db.get(profile.id).account_status, "limited")
+        self.assertEqual(self.client.patch(path, json={"account_status": "missing"}).status_code, 422)
+        self.assertEqual(self.client.post(f"{path}/clone").json()["account_status"], "active")
+
+    def test_status_poll_reports_sessions_without_reading_stored_profiles(self):
+        desktop = browser.SessionManager()
+        android = api.android_engine.AndroidManager()
+        desktop._sessions["desk-id"] = Mock(status="running", error=None)
+        desktop._sessions["closed-id"] = Mock(status="stopped", error=None)
+        android._sessions["phone-id"] = Mock(status="error", error="Emulator closed")
+        with patch.object(api, "manager", desktop), patch.object(api.android_engine, "manager", android), \
+                patch.object(db, "_connect", side_effect=AssertionError("status poll used SQLite")):
+            result = self.client.get("/api/profile-statuses")
+        self.assertEqual(result.json(), {"browser": {"desk-id": ["running", None]},
+                                         "android": {"phone-id": ["error", "Emulator closed"]}})
+
     def test_stop_and_delete_missing_profile_have_no_side_effects(self):
         with patch.object(api.manager, "stop") as stop, patch.object(api.android_engine, "delete_avd") as delete:
             self.assertEqual(self.client.post("/api/profiles/missing/stop").status_code, 404)
@@ -125,7 +153,8 @@ class ApiTests(IsolatedData):
         self.assertEqual(self.client.post("/api/profiles-import", json={"manyfaces_export": 2, "profiles": []}).status_code, 422)
 
     def test_export_import_roundtrip_preserves_settings(self):
-        profile = db.create(Profile(name="Test", tags=["QA"], engine="chromium", proxy=Proxy(host="localhost", port=8080)))
+        profile = db.create(Profile(name="Test", tags=["QA"], engine="chromium", account_status="limited",
+                                    proxy=Proxy(host="localhost", port=8080)))
         cookies.save(profile.id, [{"name": "sid", "value": "test", "domain": "example.com"}])
         bundle = self.client.get("/api/profiles-export").json()
         result = self.client.post("/api/profiles-import", json=bundle).json()
@@ -133,6 +162,7 @@ class ApiTests(IsolatedData):
         self.assertNotEqual(clone["id"], profile.id)
         self.assertEqual(clone["proxy"], profile.proxy.model_dump())
         self.assertEqual(clone["tags"], ["QA"])
+        self.assertEqual(clone["account_status"], "limited")
         self.assertEqual(cookies.load(clone["id"]), cookies.load(profile.id))
 
     def test_failed_start_does_not_advance_proxy_rotation(self):

@@ -856,6 +856,14 @@ class AndroidManager:
         s = self._sessions.get(profile_id)
         return s.error if s else None
 
+    def statuses(self) -> dict[str, tuple[str, Optional[str]]]:
+        with self._lock:
+            return {
+                pid: (status, session.error)
+                for pid, session in self._sessions.items()
+                if (status := session.status) != "stopped"
+            }
+
     def running_ids(self) -> list[str]:
         with self._lock:
             return [pid for pid, s in self._sessions.items() if s.status in ("running", "launching")]

@@ -4,6 +4,8 @@ const $$ = (sel) => Array.from(document.querySelectorAll(sel));
 let editingId = null;      // null => creating new
 let proxyMode = "manual";  // manual | random | rotate
 let allProfiles = [];      // cache for client-side search
+let searchText = new Map();
+let visibleProfiles = [];
 
 async function api(path, opts = {}) {
   const res = await fetch(path, { headers: { "Content-Type": "application/json" }, ...opts });
@@ -77,18 +79,21 @@ function proxyCell(p) {
 
 // selection + filter state (the "select area")
 const selected = new Set();
+const pendingAccountUpdates = new Set();
+const accountLabels = { active: "Active", warming: "Warming", limited: "Limited", banned: "Banned" };
+const nameCollator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
 let activeFilter = "all";
+let accountFilter = "all";
 let sortOrder = "newest";
 try {
   const saved = JSON.parse(localStorage.getItem("manyfaces-view") || "{}");
   if (["all", "running", "stopped", "error", "android", "chromium", "camoufox"].includes(saved.filter)) activeFilter = saved.filter;
+  if (Object.hasOwn(accountLabels, saved.account)) accountFilter = saved.account;
   if (["newest", "oldest", "name", "updated"].includes(saved.sort)) sortOrder = saved.sort;
 } catch (_) { /* local storage can be disabled */ }
 function saveView() {
-  try { localStorage.setItem("manyfaces-view", JSON.stringify({ filter: activeFilter, sort: sortOrder })); } catch (_) {}
+  try { localStorage.setItem("manyfaces-view", JSON.stringify({ filter: activeFilter, account: accountFilter, sort: sortOrder })); } catch (_) {}
 }
-
-const launchErrors = {};   // profile id -> last launch error message
 
 // Host display facts for headful launches: fit_limit is the workarea (monitor px)
 // a profile's window must open in here (null when it doesn't matter).
@@ -116,9 +121,17 @@ function renderList(profiles) {
     const msg = allProfiles.length
       ? `<strong>No profiles match</strong><p>Try a different search or reset the filters.</p><button id="clear-filter">Reset filters</button>`
       : `<strong>No profiles yet</strong><p>Create a profile to save browser settings and session data.</p><button class="primary" id="empty-create">Create profile</button>`;
-    body.innerHTML = `<tr><td colspan="7" class="empty">${msg}</td></tr>`;
+    body.innerHTML = `<tr><td colspan="8" class="empty">${msg}</td></tr>`;
     const cf = $("#clear-filter");
-    if (cf) cf.onclick = () => { activeFilter = "all"; $("#search").value = ""; saveView(); renderFilters(); applySearch(); $("#search").focus(); };
+    if (cf) cf.onclick = () => {
+      activeFilter = "all";
+      accountFilter = $("#account-filter").value = "all";
+      $("#search").value = "";
+      saveView();
+      renderFilters();
+      applySearch();
+      $("#search").focus();
+    };
     $("#empty-create")?.addEventListener("click", () => openEditor(null));
     syncBulkBar();
     return;
@@ -126,7 +139,9 @@ function renderList(profiles) {
   body.innerHTML = profiles.map((p) => {
     const fp = p.fingerprint;
     const sel = selected.has(p.id);
-    if (p.launch_error) launchErrors[p.id] = p.launch_error; else if (p.status !== "error") delete launchErrors[p.id];
+    const accountStatus = p.account_status || "active";
+    const accountOptions = Object.entries(accountLabels).map(([value, label]) =>
+      `<option value="${value}" ${value === accountStatus ? "selected" : ""}>${label}</option>`).join("");
     const st = p.status || (p.running ? "running" : "stopped");
     const toggle = (st === "running" || st === "launching")
       ? `<button class="sm" data-act="stop" data-id="${p.id}">Stop</button>`
@@ -137,6 +152,9 @@ function renderList(profiles) {
       <td class="device-cell">${deviceCell(fp)}<div class="sub">${engineBadge(p.engine)}</div></td>
       <td class="proxy-cell">${proxyCell(p)}</td>
       <td class="locale-cell"><div>${esc(fp.language)}</div><div class="sub">${esc(fp.timezone)}</div></td>
+      <td class="account-cell">
+        <select class="account-status" data-id="${p.id}" data-status="${esc(accountStatus)}" aria-label="Account status for ${esc(p.name)}" ${pendingAccountUpdates.has(p.id) ? "disabled" : ""}>${accountOptions}</select>
+      </td>
       <td class="status-cell">${statusPill(p)}</td>
       <td class="actions-cell"><div class="actions">
         ${toggle}
@@ -159,16 +177,14 @@ function renderList(profiles) {
 function currentView() {
   const q = $("#search").value.trim().toLowerCase();
   return allProfiles.filter((p) => {
-    const fp = p.fingerprint;
+    if (accountFilter !== "all" && (p.account_status || "active") !== accountFilter) return false;
     if (activeFilter === "running" && !p.running) return false;
     if (activeFilter === "stopped" && (p.status || "stopped") !== "stopped") return false;
     if (activeFilter === "error" && p.status !== "error") return false;
     if (["android", "chromium", "camoufox"].includes(activeFilter) && p.engine !== activeFilter) return false;
-    if (!q) return true;
-    return [p.name, fp.os, fp.device_name, fp.language, fp.timezone, p.proxy?.host, p.notes, ...(p.tags || [])]
-      .join(" ").toLowerCase().includes(q);
+    return !q || searchText.get(p.id).includes(q);
   }).sort((a, b) => {
-    if (sortOrder === "name") return a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" }) || a.id.localeCompare(b.id);
+    if (sortOrder === "name") return nameCollator.compare(a.name, b.name) || a.id.localeCompare(b.id);
     const field = sortOrder === "updated" ? "updated_at" : "created_at";
     const result = (a[field] || "").localeCompare(b[field] || "");
     return (sortOrder === "oldest" ? result : -result) || a.id.localeCompare(b.id);
@@ -176,11 +192,11 @@ function currentView() {
 }
 
 function applySearch() {
-  const profiles = currentView();
+  visibleProfiles = currentView();
   const total = allProfiles.length;
-  const count = profiles.length === total ? `${total}` : `${profiles.length} of ${total}`;
+  const count = visibleProfiles.length === total ? `${total}` : `${visibleProfiles.length} of ${total}`;
   $("#profile-count").textContent = `${count} profile${total === 1 ? "" : "s"}`;
-  renderList(profiles);
+  renderList(visibleProfiles);
 }
 
 function renderFilters() {
@@ -201,47 +217,65 @@ function renderFilters() {
 function syncBulkBar() {
   const n = selected.size;
   $("#bulk-bar").classList.toggle("hidden", n === 0);
-  $("#bulk-count").textContent = `${n} selected`;
-  const view = currentView();
-  const allSel = view.length > 0 && view.every((p) => selected.has(p.id));
+  $("#selected-count").textContent = `${n} selected`;
+  const allSel = visibleProfiles.length > 0 && visibleProfiles.every((p) => selected.has(p.id));
   $("#head-check").checked = allSel;
   $("#bulk-master").checked = allSel;
-  const partial = !allSel && view.some((p) => selected.has(p.id));
+  const partial = !allSel && visibleProfiles.some((p) => selected.has(p.id));
   $("#head-check").indeterminate = partial;
   $("#bulk-master").indeterminate = partial;
 }
 
 function toggleSelectAll(on) {
-  currentView().forEach((p) => (on ? selected.add(p.id) : selected.delete(p.id)));
-  applySearch();
+  visibleProfiles.forEach((p) => (on ? selected.add(p.id) : selected.delete(p.id)));
+  renderList(visibleProfiles);
 }
 
-let profilesLoading = false;
-let lastProfilesJSON = "";
-async function loadProfiles() {
-  if (profilesLoading) return;
-  profilesLoading = true;
+let profileLoad = null;
+let reloadQueued = false;
+let profileLoadAt = 0;
+let profilesLoaded = false;
+async function refreshProfiles() {
+  profileLoadAt = Date.now();
   try {
     const profiles = await api("/api/profiles");
-    const snapshot = JSON.stringify(profiles);
-    if (snapshot === lastProfilesJSON) return;
-    lastProfilesJSON = snapshot;
+    if (profilesLoaded && JSON.stringify(profiles) === JSON.stringify(allProfiles)) return;
     allProfiles = profiles;
+    searchText = new Map(profiles.map((p) => {
+      const fp = p.fingerprint;
+      return [p.id, [p.name, fp.os, fp.device_name, fp.language, fp.timezone, p.proxy?.host, p.notes, ...(p.tags || [])]
+        .join(" ").toLowerCase()];
+    }));
     // Drop selections for profiles that no longer exist.
-    const ids = new Set(allProfiles.map((p) => p.id));
-    [...selected].forEach((id) => { if (!ids.has(id)) selected.delete(id); });
+    for (const id of selected) if (!searchText.has(id)) selected.delete(id);
+    profilesLoaded = true;
     renderFilters();
     applySearch();
-    if (allProfiles.some((p) => p.status === "launching")) ensurePolling();
   } catch (e) {
-    lastProfilesJSON = "";
-    $("#profiles-body").innerHTML = `<tr><td colspan="7" class="empty"><strong>Could not load profiles</strong><p>${esc(e.message)}</p><button id="retry-profiles">Try again</button></td></tr>`;
+    if (profilesLoaded) return;
+    $("#profiles-body").innerHTML = `<tr><td colspan="8" class="empty"><strong>Could not load profiles</strong><p>${esc(e.message)}</p><button id="retry-profiles">Try again</button></td></tr>`;
     $("#retry-profiles").addEventListener("click", loadProfiles);
-  } finally { profilesLoading = false; }
+  }
+}
+
+async function loadProfiles() {
+  if (profileLoad) {
+    reloadQueued = true;
+    return profileLoad;
+  }
+  profileLoad = (async () => {
+    do {
+      reloadQueued = false;
+      await refreshProfiles();
+    } while (reloadQueued);
+  })();
+  try { await profileLoad; } finally { profileLoad = null; }
 }
 
 $("#sort-order").value = sortOrder;
 $("#sort-order").addEventListener("change", (e) => { sortOrder = e.target.value; saveView(); applySearch(); });
+$("#account-filter").value = accountFilter;
+$("#account-filter").addEventListener("change", (e) => { accountFilter = e.target.value; saveView(); applySearch(); });
 $("#search").addEventListener("input", applySearch);
 $("#head-check").addEventListener("change", (e) => toggleSelectAll(e.target.checked));
 $("#bulk-master").addEventListener("change", (e) => toggleSelectAll(e.target.checked));
@@ -252,16 +286,33 @@ $("#filter-chips").addEventListener("click", (e) => {
   $$("#filter-chips button").forEach((chip) => chip.setAttribute("aria-pressed", chip === b));
   applySearch();
 });
-$("#profiles-body").addEventListener("change", (e) => {
-  const cb = e.target.closest(".row-check"); if (!cb) return;
-  if (cb.checked) selected.add(cb.dataset.id); else selected.delete(cb.dataset.id);
-  cb.closest("tr").classList.toggle("sel", cb.checked);
-  syncBulkBar();
+$("#profiles-body").addEventListener("change", async (e) => {
+  const control = e.target;
+  if (control.matches(".row-check")) {
+    if (control.checked) selected.add(control.dataset.id); else selected.delete(control.dataset.id);
+    control.closest("tr").classList.toggle("sel", control.checked);
+    syncBulkBar();
+  } else if (control.matches(".account-status")) {
+    const { id, status } = control.dataset;
+    pendingAccountUpdates.add(id);
+    control.disabled = true;
+    try {
+      await api(`/api/profiles/${id}`, { method: "PATCH", body: JSON.stringify({ account_status: control.value }) });
+      await loadProfiles();
+    } catch (err) {
+      control.value = status;
+      toast(err.message, "err");
+    } finally {
+      pendingAccountUpdates.delete(id);
+      const current = $(".account-status[data-id='" + CSS.escape(id) + "']");
+      if (current) current.disabled = false;
+    }
+  }
 });
 $("#bulk-bar").addEventListener("click", async (e) => {
   const b = e.target.closest("[data-bulk]"); if (!b) return;
   const act = b.dataset.bulk;
-  if (act === "clear") { selected.clear(); applySearch(); return; }
+  if (act === "clear") { selected.clear(); renderList(visibleProfiles); return; }
   const ids = [...selected];
   if (!ids.length) return;
   if (act === "export") {
@@ -307,10 +358,8 @@ $("#profiles-body").addEventListener("click", async (e) => {
   try {
     if (act === "start") {
       btn.textContent = "Starting…"; btn.disabled = true;
-      delete launchErrors[id];
       const r = await api(`/api/profiles/${id}/start`, { method: "POST" });
       toast(r.proxy ? `Launching · ${r.proxy}` : "Launching…");
-      ensurePolling();
     } else if (act === "stop") {
       await api(`/api/profiles/${id}/stop`, { method: "POST" });
       toast("Profile stopped");
@@ -373,7 +422,6 @@ $("#fit-virtual").addEventListener("click", async () => {
   try {
     await api(`/api/profiles/${id}/start`, { method: "POST", body: JSON.stringify({ headless: "virtual" }) });
     toast("Launching in a virtual display…");
-    ensurePolling();
   } catch (err) { toast(err.message, "err"); }
   loadProfiles();
 });
@@ -386,16 +434,34 @@ $("#fit-new").addEventListener("click", async () => {
   syncFitRows();
 });
 
-// Live status: while any profile is launching, refresh so pills update on their own.
-let pollTimer = null;
-function ensurePolling() {
-  if (pollTimer) return;
-  pollTimer = setInterval(async () => {
-    if (document.hidden) return;
-    await loadProfiles();
-    const anyLaunching = allProfiles.some((p) => p.status === "launching");
-    if (!anyLaunching) { clearInterval(pollTimer); pollTimer = null; }
-  }, 2000);
+// Status polling skips SQLite and leaves the dashboard alone on idle responses.
+let statusLoading = false;
+async function refreshStatuses() {
+  if (statusLoading || profileLoad || !allProfiles.length) return;
+  statusLoading = true;
+  const loadStartedAt = profileLoadAt;
+  try {
+    const statuses = await api("/api/profile-statuses");
+    if (profileLoad || profileLoadAt !== loadStartedAt) return;
+    let changed = false;
+    for (const profile of allProfiles) {
+      const source = profile.engine === "android" ? statuses.android : statuses.browser;
+      const [status, error] = source[profile.id] || ["stopped", null];
+      if (profile.status === status && profile.launch_error === error) continue;
+      profile.status = status;
+      profile.running = status === "running" || status === "launching";
+      profile.launch_error = error;
+      changed = true;
+    }
+    if (changed) {
+      renderFilters();
+      applySearch();
+    }
+  } catch (_) {
+    // Keep the last known state and retry on the next poll.
+  } finally {
+    statusLoading = false;
+  }
 }
 
 // Click a "⚠ failed" pill to see why the launch failed.
@@ -403,7 +469,7 @@ $("#profiles-body").addEventListener("click", (e) => {
   const pill = e.target.closest(".pill.err[data-err]");
   if (!pill) return;
   const id = pill.dataset.err;
-  const msg = launchErrors[id] || "Launch failed. Check that the engine is installed and try again.";
+  const msg = allProfiles.find((p) => p.id === id)?.launch_error || "Launch failed. Check that the engine is installed and try again.";
   if (/Android engine isn't installed/i.test(msg)) { openAndroid(); return; }
   alert("Launch failed:\n\n" + msg);
 });
@@ -486,6 +552,8 @@ function fillForm(p) {
   $("#f-pport").value = px.port || "";
   $("#f-puser").value = px.username || "";
   $("#f-ppass").value = px.password || "";
+  $("#f-proxy-line").value = "";
+  $("#proxy-paste-hint").textContent = "Use host:port, host:port:user:pass, or a proxy URL.";
   $("#f-pool").value = (p?.proxy_pool || []).map(proxyToLine).join("\n");
   $("#f-pool-type").value = "http";
   $("#proxy-result").textContent = "";
@@ -564,6 +632,51 @@ $("#modal-save").addEventListener("click", async () => {
 $("#new-btn").addEventListener("click", () => openEditor(null));
 $("#modal-close").addEventListener("click", closeEditor);
 $("#modal-cancel").addEventListener("click", closeEditor);
+
+let proxyPaste = null;
+$("#modal").addEventListener("close", () => proxyPaste?.abort());
+$("#apply-proxy").addEventListener("click", async () => {
+  const input = $("#f-proxy-line");
+  const hint = $("#proxy-paste-hint");
+  const text = input.value.trim();
+  if (!text) {
+    hint.textContent = "Paste a proxy address first.";
+    input.focus();
+    return;
+  }
+  const request = new AbortController();
+  proxyPaste = request;
+  const buttons = $$("#apply-proxy, #modal-save, #test-proxy");
+  for (const button of buttons) button.disabled = true;
+  try {
+    const { proxies } = await api("/api/proxy/parse", {
+      method: "POST",
+      body: JSON.stringify({ text, default_type: $("#f-ptype").value }),
+      signal: request.signal,
+    });
+    if (request.signal.aborted || !$("#modal").open || input.value.trim() !== text) return;
+    if (proxies.length !== 1) {
+      hint.textContent = "Enter one valid proxy address.";
+      return;
+    }
+    const proxy = proxies[0];
+    $("#f-ptype").value = proxy.type;
+    $("#f-phost").value = proxy.host;
+    $("#f-pport").value = proxy.port;
+    $("#f-puser").value = proxy.username;
+    $("#f-ppass").value = proxy.password;
+    input.value = "";
+    hint.textContent = "Proxy fields filled.";
+  } catch (err) {
+    if (!request.signal.aborted) hint.textContent = "Could not parse that proxy address.";
+  } finally {
+    proxyPaste = null;
+    for (const button of buttons) button.disabled = false;
+  }
+});
+$("#f-proxy-line").addEventListener("keydown", (e) => {
+  if (e.key === "Enter") $("#apply-proxy").click();
+});
 
 // single-proxy test
 $("#test-proxy").addEventListener("click", async () => {
@@ -1098,5 +1211,9 @@ document.addEventListener("keydown", (event) => {
 // ---------------------------------------------------------------------- init ---
 loadProfiles();
 checkEngine();
-setInterval(() => { if (!document.hidden && !pollTimer) loadProfiles(); }, 5000);
+setInterval(() => {
+  if (document.hidden) return;
+  if (Date.now() - profileLoadAt >= 30_000) loadProfiles();
+  else refreshStatuses();
+}, 2000);
 document.addEventListener("visibilitychange", () => { if (!document.hidden) loadProfiles(); });
