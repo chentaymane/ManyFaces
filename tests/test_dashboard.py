@@ -12,6 +12,31 @@ from test_regressions import IsolatedData
 
 @unittest.skipUnless(os.environ.get("MANYFACES_BROWSER_TESTS") == "1", "Set MANYFACES_BROWSER_TESTS=1 to run Playwright")
 class DashboardTests(IsolatedData):
+    def test_session_wait_observes_last_chromium_tab_closing(self):
+        from playwright.sync_api import sync_playwright
+        from antidetect.browser import BrowserSession
+        from antidetect.models import Profile
+
+        session = BrowserSession(Profile(name="Closing tabs", engine="chromium"))
+        with sync_playwright() as pw:
+            context = pw.chromium.launch_persistent_context(str(Path(self.temp.name) / "chrome"), headless=True)
+            try:
+                opener = context.pages[0]
+                with opener.expect_popup() as popup:
+                    opener.evaluate("() => { window.open('about:blank'); }")
+                opener.close()
+                popup.value.evaluate("() => { setTimeout(() => window.close(), 100); }")
+                timeout = threading.Timer(5, session._stop.set)
+                timeout.start()
+                try:
+                    session._wait_until_closed(context)
+                    self.assertFalse(session._stop.is_set(), "browser close event was not observed")
+                    self.assertFalse(context.pages)
+                finally:
+                    timeout.cancel()
+            finally:
+                context.close()
+
     def test_sort_search_filter_persistence_selection_and_refresh(self):
         import uvicorn
         from playwright.sync_api import sync_playwright
@@ -22,9 +47,9 @@ class DashboardTests(IsolatedData):
         db.create(Profile(name="Profile 2", engine="chromium", tags=["Staging"],
                           proxy=Proxy(host="proxy.example", port=8080),
                           fingerprint=FingerprintModel(os="linux", language="en-GB", timezone="Europe/London")))
-        db.create(Profile(name="Alpha", engine="android", tags=["Mobile QA"],
-                          fingerprint=FingerprintModel(os="android", is_mobile=True, device_name="Pixel 8",
-                                                       screen_width=412, screen_height=915)))
+        alpha = db.create(Profile(name="Alpha", engine="android", tags=["Mobile QA"],
+                                 fingerprint=FingerprintModel(os="android", is_mobile=True, device_name="Pixel 8",
+                                                              screen_width=412, screen_height=915)))
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))
             port = sock.getsockname()[1]
@@ -65,6 +90,24 @@ class DashboardTests(IsolatedData):
                 self.assertIn("No profiles match", page.locator("#profiles-body").inner_text())
                 page.click("#clear-filter")
                 self.assertEqual(page.locator(".row-check").count(), 3)
+                page.get_by_label("Account status for Alpha").select_option("limited")
+                page.wait_for_function(
+                    "(id) => document.querySelector(`[data-id='${id}'].account-status`).dataset.status === 'limited'",
+                    arg=alpha.id,
+                )
+                page.select_option("#account-filter", "limited")
+                self.assertEqual(page.locator("#profiles-body .name").all_text_contents(), ["Alpha"])
+                page.reload()
+                page.wait_for_function("document.querySelectorAll('.row-check').length === 1")
+                self.assertEqual(page.locator("#account-filter").input_value(), "limited")
+                live_status = {"browser": {}, "android": {alpha.id: ["running", None]}}
+                page.route("**/api/profile-statuses", lambda route: route.fulfill(json=live_status))
+                page.evaluate("refreshStatuses()")
+                page.locator(".pill.on").wait_for()
+                live_status["android"].clear()
+                page.evaluate("refreshStatuses()")
+                page.locator(".pill.off").wait_for()
+                page.select_option("#account-filter", "all")
                 # A rejected launch must leave its button usable for retry even
                 # when the following profile poll returns identical data.
                 page.route("**/api/profiles/*/start", lambda route: route.fulfill(status=502, json={"detail": "Test launch failed"}))
@@ -96,6 +139,13 @@ class DashboardTests(IsolatedData):
                 self.assertEqual(page.evaluate("document.activeElement.id"), "f-name")
                 page.click("#modal-save")
                 self.assertEqual(page.locator("#modal #toast").inner_text(), "Name is required")
+                page.fill("#f-proxy-line", "https://u%40x:p%3Aa%23ss@[::1]:443")
+                page.get_by_role("button", name="Apply proxy").click()
+                page.wait_for_function("document.querySelector('#f-phost').value === '::1'")
+                self.assertEqual(page.locator("#f-ptype").input_value(), "https")
+                self.assertEqual(page.locator("#f-puser").input_value(), "u@x")
+                self.assertEqual(page.locator("#f-ppass").input_value(), "p:a#ss")
+                self.assertEqual(page.locator("#f-proxy-line").input_value(), "")
                 page.keyboard.press("Escape")
                 self.assertFalse(page.get_by_role("dialog", name="New Profile").is_visible())
                 self.assertEqual(page.evaluate("document.activeElement.id"), "new-btn")
@@ -117,6 +167,8 @@ class DashboardTests(IsolatedData):
                 page.screenshot(path=str(output / "dashboard-mobile.png"), full_page=True)
                 page.locator("#head-check").check()
                 self.assertEqual(page.locator(".row-check:checked").count(), 3)
+                self.assertEqual(page.locator("#selected-count").inner_text(), "3 selected")
+                self.assertEqual(page.locator("#bulk-count").count(), 1)
                 page.get_by_role("button", name="Clear selection").click()
                 self.assertEqual(page.locator(".row-check:checked").count(), 0)
                 page.click("#new-btn")

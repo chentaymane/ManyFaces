@@ -23,6 +23,12 @@ if sys.stdout is None or sys.stderr is None:
     sys.stdout = sys.stdout or _null
     sys.stderr = sys.stderr or _null
 
+# Python isolated mode and Windows ._pth installs omit the script directory.
+if not getattr(sys, "frozen", False):
+    script_dir = os.path.dirname(os.path.abspath(__file__))
+    if script_dir not in sys.path:
+        sys.path.insert(0, script_dir)
+
 import uvicorn
 
 from antidetect import config

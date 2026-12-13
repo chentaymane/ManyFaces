@@ -9,11 +9,18 @@ never collide with a leftover instance.
 """
 from __future__ import annotations
 
+import os
 import socket
 import sys
 import threading
 import time
 import webbrowser
+
+# Python isolated mode and Windows ._pth installs omit the script directory.
+if not getattr(sys, "frozen", False):
+    script_dir = os.path.dirname(os.path.abspath(__file__))
+    if script_dir not in sys.path:
+        sys.path.insert(0, script_dir)
 
 import uvicorn
 

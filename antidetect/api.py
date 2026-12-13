@@ -472,6 +472,12 @@ def list_profiles() -> list[dict[str, Any]]:
     return [_with_status(p) for p in db.list_all()]
 
 
+@app.get("/api/profile-statuses")
+def profile_statuses() -> dict[str, dict[str, tuple[str, Optional[str]]]]:
+    """Report session state without loading stored profile settings."""
+    return {"browser": manager.statuses(), "android": android_engine.manager.statuses()}
+
+
 def _fit_limit(fit_display: bool, engine: Engine) -> Optional[tuple[int, int]]:
     if not fit_display:
         return None
@@ -524,7 +530,8 @@ def get_profile(profile_id: str) -> dict[str, Any]:
 
 @app.patch("/api/profiles/{profile_id}")
 def update_profile(profile_id: str, patch: ProfileUpdate) -> dict[str, Any]:
-    _require_stopped(profile_id)
+    if patch.model_fields_set != {"account_status"}:
+        _require_stopped(profile_id)
     profile = db.update(profile_id, patch)
     if not profile:
         raise HTTPException(404, "Profile not found")
@@ -557,6 +564,7 @@ def clone_profile(profile_id: str) -> dict[str, Any]:
     for key in ("id", "created_at", "updated_at"):
         data.pop(key, None)
     data["name"] = f"{src.name[:193]} (copy)"
+    data["account_status"] = "active"
     clone = db.create(Profile.model_validate(data))
     return _with_status(clone)
 

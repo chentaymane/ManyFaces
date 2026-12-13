@@ -62,11 +62,15 @@ HTTP/HTTPS proxies.
 - **Find profiles.** Search by name, tag, note, device, timezone, or proxy host.
   Filter by status or engine and sort by name, creation, or last update. The
   dashboard remembers your filter and sort choices in the current browser.
+  Set an account status from the profile row and filter by it alongside browser
+  status or engine.
 - **Manage profiles.** Launch, stop, or edit a profile from its row. **More**
   contains cookie tools, cloning, randomization, and deletion. On smaller
   screens, each profile appears as a card with the same controls.
-- **Configure proxies.** Set one HTTP, HTTPS, or SOCKS5 proxy, or paste a pool
-  and select random or round-robin assignment. Test a proxy or pool before launch.
+- **Configure proxies.** Enter one HTTP, HTTPS, or SOCKS5 proxy manually, or paste
+  its address and select **Apply proxy** to fill the fields. For a pool, paste
+  multiple addresses and select random or round-robin assignment. Test a proxy
+  or pool before launch.
 - **Move settings.** Select profiles and choose **Export**, then use **Import**
   to restore the JSON. Export includes settings, fingerprint data, proxy
   credentials, and staged cookies. Treat it as sensitive. Browser history,

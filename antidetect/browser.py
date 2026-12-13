@@ -975,14 +975,7 @@ class BrowserSession:
                 pass
 
             self._ready.set()
-            while not self._stop.is_set():
-                if self._stop.wait(timeout=1.0):
-                    break
-                try:
-                    if not context.pages:
-                        break  # user closed the last tab/window
-                except Exception:  # noqa: BLE001 - context already gone
-                    break
+            self._wait_until_closed(context)
             try:
                 context.close()
             except Exception:  # noqa: BLE001
@@ -1006,18 +999,20 @@ class BrowserSession:
                 pass
 
             self._ready.set()
-            # Block until stop() is called or the user closes the window.
-            while not self._stop.is_set():
-                if self._stop.wait(timeout=1.0):
-                    break
-                # Once the user closes the last window, the context tears down:
-                # `pages` may return [] or, once the process is gone, raise. Either
-                # way it means "closed" — treat both as a clean exit, not an error.
-                try:
-                    if not browser.pages:
-                        break  # user closed the last tab/window
-                except Exception:  # noqa: BLE001 - context already gone
-                    break
+            self._wait_until_closed(browser)
+
+    def _wait_until_closed(self, context) -> None:
+        from playwright.sync_api import Error, TimeoutError
+
+        # Playwright updates its page list only while the sync API pumps events.
+        while not self._stop.is_set() and context.pages:
+            try:
+                context.wait_for_event("close", timeout=500)
+            except TimeoutError:
+                continue
+            except Error:
+                return  # closing the browser can tear down the connection first
+            return
 
 
 class SessionManager:
@@ -1055,6 +1050,14 @@ class SessionManager:
     def error(self, profile_id: str) -> Optional[str]:
         session = self._sessions.get(profile_id)
         return session.error if session else None
+
+    def statuses(self) -> dict[str, tuple[str, Optional[str]]]:
+        with self._lock:
+            return {
+                pid: (status, session.error)
+                for pid, session in self._sessions.items()
+                if (status := session.status) != "stopped"
+            }
 
     def running_ids(self) -> list[str]:
         with self._lock:
