@@ -21,7 +21,14 @@ class Usage(BaseModel):
 
 _usage_list = TypeAdapter(list[Usage])
 _bin_dir = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parents[1] / "build" / "bin"))
-_helper = _bin_dir / ("manyfaces-storage.exe" if os.name == "nt" else "manyfaces-storage")
+
+
+def helper_path(name: str) -> Path:
+    """Where an optional native helper lives, in a checkout or a packaged app."""
+    return _bin_dir / (f"{name}.exe" if os.name == "nt" else name)
+
+
+_helper = helper_path("manyfaces-storage")
 
 
 def _measure(directories: list[Path]) -> Usage:
@@ -69,7 +76,8 @@ def _is_reparse_point(info: os.stat_result) -> bool:
 def scan(ids: list[str]) -> dict[str, Usage]:
     if not ids:
         return {}
-    groups = [[config.profile_path(pid)] for pid in ids]
+    snapshots = config.DATA_DIR / "snapshots"
+    groups = [[config.profile_path(pid), snapshots / pid] for pid in ids]
     if android.avd_home().exists():
         for pid, directories in zip(ids, groups):
             directories.append(android.avd_directory(pid))

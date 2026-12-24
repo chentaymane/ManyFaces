@@ -57,10 +57,28 @@ HTTP/HTTPS proxies.
   its address and select **Apply proxy** to fill the fields. For a pool, paste
   multiple addresses and select random or round-robin assignment. Test a proxy
   or pool before launch.
+- **Take snapshots.** Open **More → Snapshots** on a stopped profile. See
+  [Snapshots](#snapshots).
 - **Move settings.** Select profiles and choose **Export**, then use **Import**
   to restore the JSON. Export includes settings, fingerprint data, proxy
   credentials, and staged cookies. Treat it as sensitive. Browser history,
   logins stored by the browser, and caches stay with the local profile.
+
+### Snapshots
+
+A snapshot saves a Chromium or Camoufox profile's settings together with its
+browser data: logins, history and site storage. Use one to return to a
+signed-in state after a destructive test.
+
+- Stop the profile first. It can't be launched or edited until the snapshot is done.
+  Also close any Python script that uses it, because the dashboard can't detect scripts.
+- Restoring replaces the profile's current settings and data. If it fails, the
+  profile stays as it was.
+- Browser caches are left out, since the browser rebuilds them.
+- Snapshots are zip files in `~/.antidetect/snapshots/`. They contain live
+  sessions and proxy passwords, so keep them private. Deleting a profile
+  deletes its snapshots. **Check storage** includes them.
+- Android devices aren't included.
 
 Metadata lives in `~/.antidetect/antidetect.db`, with browser data under
 `~/.antidetect/profiles/`. Set `ANTIDETECT_DATA_DIR` to use a different directory.
@@ -69,14 +87,28 @@ Metadata lives in `~/.antidetect/antidetect.db`, with browser data under
 
 Build on the target operating system.
 
-The optional Go scanner measures up to four profiles concurrently. With Go 1.22
-or newer, build it from the repository root before running the app or packaging
-it with PyInstaller. ManyFaces automatically uses the binary in `build/bin/`
-and falls back to Python when it is unavailable.
+### Native helpers
+
+Two optional programs speed up work on large profiles. ManyFaces uses them when
+they are in `build/bin/` and falls back to Python otherwise. Build them from the
+repository root before running or packaging the app.
+
+The storage scanner needs Go 1.22 or newer.
 
 ```sh
 go build -trimpath -o ./build/bin/ ./cmd/manyfaces-storage
 ```
+
+The snapshot archiver needs Rust 1.88 or newer.
+
+```sh
+cargo build --release --manifest-path crates/manyfaces-snapshot/Cargo.toml
+```
+
+Copy `manyfaces-snapshot` (`manyfaces-snapshot.exe` on Windows) from
+`crates/manyfaces-snapshot/target/release/` to `build/bin/`.
+
+### Desktop app
 
 ```sh
 python -m pip install pyinstaller
@@ -124,6 +156,7 @@ interactive API documentation at `/docs`.
 python -m unittest discover -s tests -v
 node --check web/app.js
 go test ./...
+cargo test --manifest-path crates/manyfaces-snapshot/Cargo.toml
 ```
 
 To include the Chromium dashboard check, install the Playwright browser and

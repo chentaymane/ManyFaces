@@ -295,6 +295,15 @@ def webgl_pairs(os_name: str) -> list[tuple[str, str]]:
     )
 
 
+def warm_up() -> None:
+    """Load the GPU database, which the first fingerprint would otherwise wait for."""
+    try:
+        for os_name in _OS_SHORT:
+            webgl_pairs(os_name)
+    except Exception:  # noqa: BLE001 - generate() has its own fallbacks
+        pass
+
+
 def resolve_webgl_pair(os_name: str, vendor: str, renderer: str, seed: str | int = 0) -> tuple[str, str]:
     """Return (vendor, renderer) if Camoufox accepts it, else a valid pair for this OS.
 
@@ -314,6 +323,26 @@ def resolve_webgl_pair(os_name: str, vendor: str, renderer: str, seed: str | int
     return _random.Random(f"{seed}|{os_name}").choice(family)
 
 
+def _draw_gpu(webgl, short: str, width, height, seed: int, cores) -> tuple[str, str]:
+    """The GPU `webgl.sample_webgl_for_screen` would draw, without the rest of its work.
+
+    That function goes on to read the GPU's full WebGL parameter set from a compressed
+    database (tens of ms), which a stored profile doesn't keep: the engine derives it
+    again at launch. This repeats only its first step, with the same filters, weights
+    and seeding; tests/test_hardening.py fails if a Camoufox update makes them differ.
+    """
+    results = [
+        r for r in webgl._trace("gpu", short)
+        if not webgl.is_software_renderer(r.value["renderer"])
+        and r.value["renderer"] != webgl._RFP_RENDERER
+        and webgl.gpu_fits_os(r.value["renderer"], short)
+        and webgl.gpu_fits_machine(r.value["renderer"], short, cores, width, height)
+        and webgl.gpu_screen_is_plausible(r.value["renderer"], width, height)
+    ]
+    gpu = webgl._choose(random.Random(seed), results)
+    return gpu["vendor"], gpu["renderer"]
+
+
 def _sample_webgl(os_name: str, rng, width: int | None = None, height: int | None = None,
                   cores: int | None = None) -> tuple[str, str]:
     """Return a valid (vendor, renderer) pair for this OS.
@@ -327,8 +356,13 @@ def _sample_webgl(os_name: str, rng, width: int | None = None, height: int | Non
     db = _gpu_db()
     short = _OS_SHORT.get(os_name, "win")
     if db is not None and hasattr(db, "sample_webgl_for_screen"):
+        seed = rng.getrandbits(32)
         try:
-            data = db.sample_webgl_for_screen(short, width, height, seed=rng.getrandbits(32), cores=cores)
+            return _draw_gpu(db, short, width, height, seed, cores)
+        except Exception:  # noqa: BLE001 - another Camoufox layout: use its public API
+            pass
+        try:
+            data = db.sample_webgl_for_screen(short, width, height, seed=seed, cores=cores)
             vendor, renderer = data.get("webGl:vendor", ""), data.get("webGl:renderer", "")
             if vendor and renderer:
                 return vendor, renderer

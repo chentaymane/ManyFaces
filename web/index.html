@@ -442,6 +442,23 @@
     </div>
   </dialog>
 
+  <dialog id="snapshot-modal" class="modal" aria-labelledby="snapshot-title">
+    <div class="modal-card sm">
+      <div class="modal-head">
+        <h2 id="snapshot-title">Snapshots</h2>
+        <button id="snapshot-close" class="icon" aria-label="Close dialog">✕</button>
+      </div>
+      <div class="modal-body">
+        <p class="hint" style="margin-top:0">A snapshot saves this profile’s settings, logins, history and site data on this computer. Restoring one replaces what the profile has now.</p>
+        <ul id="snapshot-list" class="snapshot-list" aria-live="polite"></ul>
+      </div>
+      <div class="modal-foot">
+        <button id="snapshot-done">Close</button>
+        <button id="snapshot-create" class="primary">Take snapshot</button>
+      </div>
+    </div>
+  </dialog>
+
   <div id="toast" class="toast hidden" role="status"></div>
   <script src="/static/app.js"></script>
 </body>

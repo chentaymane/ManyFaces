@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
 )
 
@@ -17,79 +18,122 @@ type usage struct {
 	Partial bool  `json:"partial"`
 }
 
-func (u *usage) scan(root string) {
-	info, err := os.Lstat(root)
-	if errors.Is(err, os.ErrNotExist) {
-		// A profile may have no files until its first launch.
-		return
-	}
-	if err != nil || !info.IsDir() {
-		u.Partial = true
-		return
-	}
+func (u *usage) add(other usage) {
+	u.Bytes += other.Bytes
+	u.Files += other.Files
+	u.Partial = u.Partial || other.Partial
+}
 
-	pending := []string{root}
-	for len(pending) > 0 {
-		dir := pending[len(pending)-1]
-		pending = pending[:len(pending)-1]
-		handle, err := os.Open(dir)
+type directory struct {
+	path  string
+	group int
+}
+
+// queue holds the directories left to read. Workers take the newest first, which
+// keeps it short, and share it so that one huge profile is also read in parallel.
+type queue struct {
+	mu      sync.Mutex
+	ready   sync.Cond
+	pending []directory
+	active  int // directories being read, which may still add more
+	results []usage
+}
+
+func (q *queue) take() (directory, bool) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	for len(q.pending) == 0 && q.active > 0 {
+		q.ready.Wait()
+	}
+	if len(q.pending) == 0 {
+		return directory{}, false
+	}
+	last := len(q.pending) - 1
+	dir := q.pending[last]
+	q.pending = q.pending[:last]
+	q.active++
+	return dir, true
+}
+
+func (q *queue) finish(group int, found usage, children []directory) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.active--
+	q.results[group].add(found)
+	q.pending = append(q.pending, children...)
+	if len(children) > 0 || q.active == 0 {
+		q.ready.Broadcast()
+	}
+}
+
+// read measures the files directly inside dir and lists its subdirectories.
+func read(dir directory) (found usage, children []directory) {
+	handle, err := os.Open(dir.path)
+	if err != nil {
+		return usage{Partial: true}, nil
+	}
+	defer handle.Close()
+	for {
+		// Bounded batches avoid sorting or materializing a whole cache directory.
+		entries, err := handle.ReadDir(256)
+		for _, entry := range entries {
+			if entry.IsDir() {
+				children = append(children, directory{filepath.Join(dir.path, entry.Name()), dir.group})
+				continue
+			}
+			if !entry.Type().IsRegular() {
+				continue
+			}
+			file, err := entry.Info()
+			if err != nil {
+				found.Partial = true
+				continue
+			}
+			if file.Mode().IsRegular() {
+				found.Files++
+				found.Bytes += file.Size()
+			}
+		}
 		if err != nil {
-			u.Partial = true
-			continue
+			found.Partial = found.Partial || err != io.EOF
+			return found, children
 		}
-		for {
-			// Bounded batches avoid sorting or materializing a whole cache directory.
-			entries, readErr := handle.ReadDir(256)
-			for _, entry := range entries {
-				if entry.IsDir() {
-					pending = append(pending, filepath.Join(dir, entry.Name()))
-					continue
-				}
-				if !entry.Type().IsRegular() {
-					continue
-				}
-				file, err := entry.Info()
-				if err != nil {
-					u.Partial = true
-					continue
-				}
-				if file.Mode().IsRegular() {
-					u.Files++
-					u.Bytes += file.Size()
-				}
-			}
-			if readErr != nil {
-				if readErr != io.EOF {
-					u.Partial = true
-				}
-				break
-			}
-		}
-		handle.Close()
 	}
 }
 
 func measure(groups [][]string) []usage {
-	results := make([]usage, len(groups))
-	jobs := make(chan int)
+	q := &queue{results: make([]usage, len(groups))}
+	q.ready.L = &q.mu
+	for group, roots := range groups {
+		for _, root := range roots {
+			info, err := os.Lstat(root)
+			if errors.Is(err, os.ErrNotExist) {
+				continue // A profile may have no files until its first launch.
+			}
+			if err != nil || !info.IsDir() {
+				q.results[group].Partial = true
+				continue
+			}
+			q.pending = append(q.pending, directory{root, group})
+		}
+	}
 	var workers sync.WaitGroup
-	for range min(4, len(groups)) {
+	for range min(8, max(4, runtime.NumCPU())) {
 		workers.Add(1)
 		go func() {
 			defer workers.Done()
-			for index := range jobs {
-				for _, dir := range groups[index] {
-					results[index].scan(dir)
+			for {
+				dir, ok := q.take()
+				if !ok {
+					return
 				}
+				found, children := read(dir)
+				q.finish(dir.group, found, children)
 			}
 		}()
 	}
-	for index := range groups {
-		jobs <- index
-	}
-	close(jobs)
 	workers.Wait()
-	return results
+	return q.results
 }
 
 func main() {

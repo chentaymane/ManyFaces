@@ -32,6 +32,7 @@ if not getattr(sys, "frozen", False):
 import uvicorn
 
 from antidetect import config
+from antidetect.net import base_url, choose_port as _choose_port, client_host
 
 
 def _make_server() -> uvicorn.Server:
@@ -42,32 +43,15 @@ def _make_server() -> uvicorn.Server:
     return uvicorn.Server(uvicorn.Config(app, host=config.HOST, port=config.PORT, log_level="warning"))
 
 
-def _choose_port(host: str, preferred: int) -> int:
-    """Return the preferred port if free, otherwise an OS-assigned free one.
-
-    A leftover/zombie instance holding the default port used to make the server fail
-    to bind while the window silently connected to the STALE server — the root of the
-    "stuck on setup screen" bug. Picking a free port makes that impossible.
-    """
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        try:
-            s.bind((host, preferred))
-            return preferred
-        except OSError:
-            pass
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.bind((host, 0))
-        return s.getsockname()[1]
-
-
 def _wait_for_port(host: str, port: int, timeout: float = 20.0) -> bool:
     """Block until the server accepts connections (so the window opens on a live UI)."""
     deadline = time.time() + timeout
     while time.time() < deadline:
-        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-            sock.settimeout(0.5)
-            if sock.connect_ex((host, port)) == 0:
+        try:
+            with socket.create_connection((client_host(host), port), timeout=0.5):
                 return True
+        except OSError:
+            pass
         time.sleep(0.2)
     return False
 
@@ -100,7 +84,8 @@ def main() -> None:
         server_thread.join(timeout=5)
         print(f"Server failed to start on {config.HOST}:{config.PORT}", file=sys.stderr)
         return
-    print(f"ManyFaces running at http://{config.HOST}:{config.PORT}", flush=True)
+    address = base_url(config.HOST, config.PORT)
+    print(f"ManyFaces running at {address}", flush=True)
 
     try:
         import webview  # imported here so `--help`/import errors are clearer
@@ -108,7 +93,7 @@ def main() -> None:
         # Cache-bust the URL each launch so the WebView2/Edge engine can never serve a
         # stale page (e.g. a first-run "engine not installed" state cached before the
         # browser finished downloading).
-        url = f"http://{config.HOST}:{config.PORT}/?v={int(time.time())}"
+        url = f"{address}/?v={int(time.time())}"
         webview.create_window(
             "ManyFaces",
             url,

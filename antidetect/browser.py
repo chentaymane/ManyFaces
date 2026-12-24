@@ -19,6 +19,7 @@ import sys
 import threading
 import traceback
 import warnings
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from typing import Any, Iterator, Optional
 
@@ -1033,11 +1034,16 @@ class SessionManager:
 
     def stop(self, profile_id: str) -> bool:
         with self._lock:
-            session = self._sessions.pop(profile_id, None)
-        if session:
-            session.stop()
-            return True
-        return False
+            session = self._sessions.get(profile_id)
+        if not session:
+            return False
+        # Stay registered until the browser has closed: while it is still writing its
+        # data the profile must not look free to launch, edit or snapshot.
+        session.stop()
+        with self._lock:
+            if self._sessions.get(profile_id) is session:
+                del self._sessions[profile_id]
+        return True
 
     def is_running(self, profile_id: str) -> bool:
         session = self._sessions.get(profile_id)
@@ -1066,8 +1072,10 @@ class SessionManager:
     def stop_all(self) -> None:
         with self._lock:
             ids = list(self._sessions)
-        for pid in ids:
-            self.stop(pid)
+        # Each stop waits for its browser to close; waiting in turn would make
+        # shutdown take that long times the number of open profiles.
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            list(pool.map(self.stop, ids))
 
 
 manager = SessionManager()

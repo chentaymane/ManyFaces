@@ -8,11 +8,11 @@ import shutil
 import subprocess
 import threading
 import time
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from typing import Any, Literal, Optional, Union
 
 from fastapi import FastAPI, HTTPException
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from pydantic import BaseModel, Field, StrictBool
@@ -20,7 +20,7 @@ from pydantic import BaseModel, Field, StrictBool
 from . import __version__, config, cookies as cookie_store, db, fingerprint as fp_gen, proxy as proxy_mod
 from . import android as android_engine
 from . import browser as browser_mod
-from . import storage
+from . import snapshots, storage
 from .browser import manager, BrowserError, DisplayFitError
 from .models import (
     FingerprintModel,
@@ -38,6 +38,9 @@ from .models import (
 async def lifespan(app):
     config.ensure_dirs()
     db.init()
+    # Loading the fingerprint database takes seconds; do it before the first profile
+    # is created instead of during it.
+    threading.Thread(target=fp_gen.warm_up, daemon=True, name="fingerprint-warm-up").start()
     try:
         yield
     finally:
@@ -57,6 +60,21 @@ app.add_middleware(
     allowed_hosts=["*"] if config.HOST in ("0.0.0.0", "::", "")
     else sorted({"127.0.0.1", "localhost", config.HOST}),
 )
+
+
+@app.middleware("http")
+async def _same_origin_writes(request, call_next):
+    """Refuse state changes requested by another site.
+
+    Every page in a managed browser can reach 127.0.0.1, and a plain cross-site POST
+    needs no CORS permission: without this, any site could launch, stop or create
+    profiles. Browsers always send Origin on such requests; scripts and curl send none.
+    """
+    if request.method not in ("GET", "HEAD", "OPTIONS"):
+        origin = request.headers.get("origin")
+        if origin is not None and origin.partition("://")[2].lower() != request.headers.get("host", "").lower():
+            return JSONResponse(status_code=403, content={"detail": "Cross-site requests are not allowed"})
+    return await call_next(request)
 
 
 @app.middleware("http")
@@ -82,8 +100,6 @@ async def _unhandled(request, exc):  # noqa: ANN001
     only way to diagnose a failure after the fact.
     """
     import traceback
-
-    from fastapi.responses import JSONResponse
 
     try:
         config.ensure_dirs()
@@ -449,8 +465,34 @@ def _is_running(profile_id: str) -> bool:
 
 
 def _require_stopped(profile_id: str) -> None:
+    _require_idle(profile_id)
     if _is_running(profile_id):
         raise HTTPException(409, "Stop the profile before changing its settings or fingerprint")
+
+
+_launch_lock = threading.Lock()
+_busy: set[str] = set()  # profiles whose files are being copied, replaced or deleted
+
+
+def _require_idle(profile_id: str) -> None:
+    if profile_id in _busy:
+        raise HTTPException(409, "This profile is busy with a snapshot or deletion. Try again shortly.")
+
+
+@contextmanager
+def _exclusive(profile_id: str, *, stopped: bool = True):
+    """Own a profile's files: until this exits it can't be launched, edited or deleted."""
+    with _launch_lock:
+        if not db.get(profile_id):
+            raise HTTPException(404, "Profile not found")
+        _require_idle(profile_id)
+        if stopped and _is_running(profile_id):
+            raise HTTPException(409, "Stop the profile first")
+        _busy.add(profile_id)
+    try:
+        yield
+    finally:
+        _busy.discard(profile_id)
 
 
 def _live_status(profile: Profile) -> tuple[str, Optional[str]]:
@@ -558,6 +600,7 @@ def get_profile(profile_id: str) -> dict[str, Any]:
 
 @app.patch("/api/profiles/{profile_id}")
 def update_profile(profile_id: str, patch: ProfileUpdate) -> dict[str, Any]:
+    _require_idle(profile_id)
     if patch.model_fields_set != {"account_status"}:
         _require_stopped(profile_id)
     profile = db.update(profile_id, patch)
@@ -568,19 +611,19 @@ def update_profile(profile_id: str, patch: ProfileUpdate) -> dict[str, Any]:
 
 @app.delete("/api/profiles/{profile_id}", status_code=204)
 def delete_profile(profile_id: str) -> None:
-    if not db.get(profile_id):
-        raise HTTPException(404, "Profile not found")
-    manager.stop(profile_id)
-    android_engine.manager.stop(profile_id)
-    # Reclaim the ~3–4 GB AVD too, so deleting a profile doesn't orphan its device.
-    android_engine.delete_avd(profile_id)
-    if not db.delete(profile_id):
-        raise HTTPException(404, "Profile not found")
-    # And its browser data (cookies, storage, cache) — otherwise every deleted
-    # profile leaves its whole Firefox/Chromium profile behind on disk.
-    data_dir = config.PROFILES_DIR / profile_id
-    if data_dir.is_dir() and data_dir.resolve().parent == config.PROFILES_DIR.resolve():
-        shutil.rmtree(data_dir, ignore_errors=True)
+    with _exclusive(profile_id, stopped=False):
+        manager.stop(profile_id)
+        android_engine.manager.stop(profile_id)
+        # Reclaim the ~3–4 GB AVD too, so deleting a profile doesn't orphan its device.
+        android_engine.delete_avd(profile_id)
+        if not db.delete(profile_id):
+            raise HTTPException(404, "Profile not found")
+        # And its browser data (cookies, storage, cache) — otherwise every deleted
+        # profile leaves its whole Firefox/Chromium profile behind on disk.
+        data_dir = config.PROFILES_DIR / profile_id
+        if data_dir.is_dir() and data_dir.resolve().parent == config.PROFILES_DIR.resolve():
+            shutil.rmtree(data_dir, ignore_errors=True)
+        snapshots.delete_all(profile_id)
 
 
 @app.post("/api/profiles/{profile_id}/clone")
@@ -597,9 +640,51 @@ def clone_profile(profile_id: str) -> dict[str, Any]:
     return _with_status(clone)
 
 
-# ------------------------------------------------------------ launch control --
+# ---------------------------------------------------------------- snapshots ----
 
-_launch_lock = threading.Lock()
+@app.get("/api/profiles/{profile_id}/snapshots")
+def list_snapshots(profile_id: str) -> list[snapshots.Snapshot]:
+    if not db.get(profile_id):
+        raise HTTPException(404, "Profile not found")
+    return snapshots.list_for(profile_id)
+
+
+@app.post("/api/profiles/{profile_id}/snapshots", status_code=201)
+def create_snapshot(profile_id: str) -> snapshots.Snapshot:
+    """Save the profile's settings and browser data. It must be stopped."""
+    with _exclusive(profile_id):
+        profile = db.get(profile_id)
+        if profile.engine == "android":
+            raise HTTPException(400, "Snapshots cover Camoufox and Chromium profiles, not Android devices")
+        try:
+            return snapshots.create(profile)
+        except snapshots.SnapshotError as exc:
+            raise HTTPException(500, str(exc)) from exc
+
+
+@app.post("/api/profiles/{profile_id}/snapshots/{snapshot_id}/restore")
+def restore_snapshot(profile_id: str, snapshot_id: str) -> dict[str, Any]:
+    """Replace the profile's settings and browser data with a snapshot's."""
+    with _exclusive(profile_id):
+        try:
+            profile = snapshots.restore(profile_id, snapshot_id)
+        except FileNotFoundError as exc:
+            raise HTTPException(404, str(exc)) from exc
+        except snapshots.SnapshotError as exc:
+            raise HTTPException(500, str(exc)) from exc
+    return _with_status(profile)
+
+
+@app.delete("/api/profiles/{profile_id}/snapshots/{snapshot_id}", status_code=204)
+def delete_snapshot(profile_id: str, snapshot_id: str) -> None:
+    with _exclusive(profile_id, stopped=False):
+        try:
+            snapshots.delete(profile_id, snapshot_id)
+        except FileNotFoundError as exc:
+            raise HTTPException(404, str(exc)) from exc
+
+
+# ------------------------------------------------------------ launch control --
 
 
 class StartRequest(BaseModel):
@@ -619,6 +704,7 @@ def _start_profile(profile_id: str, headless: Union[bool, str] = False) -> dict[
     profile = db.get(profile_id)
     if not profile:
         raise HTTPException(404, "Profile not found")
+    _require_idle(profile_id)
     st, _ = _live_status(profile)
     if st in ("launching", "running"):
         # Already up: don't advance the proxy rotation for a launch that won't happen.
@@ -844,19 +930,16 @@ class BulkCreateRequest(BaseModel):
 @app.post("/api/profiles/bulk", status_code=201)
 def bulk_create(req: BulkCreateRequest) -> dict[str, Any]:
     """Create N profiles, each with a fully-randomized fingerprint and cookie jar."""
-    count = max(1, min(req.count, 200))
-    created: list[dict[str, Any]] = []
     limit = _fit_limit(req.fit_display, req.engine)
     profiles = [
         _build_profile(ProfileCreate(name=f"{req.name_prefix} {i + 1}", os=req.os, engine=req.engine), limit)
-        for i in range(count)
+        for i in range(req.count)
     ]
-    for profile in profiles:
-        db.create(profile)
-        if req.seed_cookies > 0:
+    db.create_many(profiles)
+    if req.seed_cookies > 0:
+        for profile in profiles:
             cookie_store.save(profile.id, cookie_store.generate_random(count=req.seed_cookies))
-        created.append(_with_status(profile))
-    return {"created": len(created), "profiles": created}
+    return {"created": len(profiles), "profiles": [_with_status(p) for p in profiles]}
 
 
 # ------------------------------------------------------- profile import/export --
@@ -882,7 +965,8 @@ def export_profiles(ids: str = "") -> dict[str, Any]:
 
 class ImportPayload(BaseModel):
     manyfaces_export: int = Field(default=1, ge=1, le=1)
-    profiles: list[dict[str, Any]] = Field(max_length=200)
+    # An export has no size limit, so an import must accept any real one.
+    profiles: list[dict[str, Any]] = Field(max_length=10_000)
 
 
 @app.post("/api/profiles-import", status_code=201)
@@ -932,6 +1016,7 @@ def get_cookies(profile_id: str) -> dict[str, Any]:
 
 @app.put("/api/profiles/{profile_id}/cookies")
 def set_cookies(profile_id: str, payload: CookiePayload) -> dict[str, Any]:
+    _require_idle(profile_id)
     if not db.get(profile_id):
         raise HTTPException(404, "Profile not found")
     saved = cookie_store.save(profile_id, payload.cookies)
@@ -940,6 +1025,7 @@ def set_cookies(profile_id: str, payload: CookiePayload) -> dict[str, Any]:
 
 @app.post("/api/profiles/{profile_id}/cookies/random")
 def add_random_cookies(profile_id: str, req: RandomCookieRequest) -> dict[str, Any]:
+    _require_idle(profile_id)
     if not db.get(profile_id):
         raise HTTPException(404, "Profile not found")
     existing = cookie_store.load(profile_id)
@@ -950,6 +1036,7 @@ def add_random_cookies(profile_id: str, req: RandomCookieRequest) -> dict[str, A
 
 @app.delete("/api/profiles/{profile_id}/cookies", status_code=204)
 def clear_cookies(profile_id: str) -> None:
+    _require_idle(profile_id)
     if not db.get(profile_id):
         raise HTTPException(404, "Profile not found")
     cookie_store.clear(profile_id)

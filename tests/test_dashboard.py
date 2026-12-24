@@ -175,6 +175,7 @@ class DashboardTests(IsolatedData):
                 dialog = page.get_by_role("dialog", name="New Profile")
                 self.assertLessEqual(dialog.bounding_box()["width"], 390)
                 page.keyboard.press("Escape")
+                self.check_snapshots(page, output)
                 self.check_paging_and_storage(page, output)
                 self.assertEqual(errors, [])
                 browser.close()
@@ -182,6 +183,34 @@ class DashboardTests(IsolatedData):
             server.should_exit = True
             thread.join(timeout=15)
         self.assertFalse(thread.is_alive())
+
+    def check_snapshots(self, page, output):
+        from antidetect import config, db
+
+        saved = next(p for p in db.list_all() if p.name == "Profile 2")
+        session = config.profile_data_dir(saved.id) / "session"
+        session.write_text("signed in")
+        page.set_viewport_size({"width": 1280, "height": 800})
+        page.on("dialog", lambda dialog: dialog.accept())
+        page.locator('summary[aria-label="More actions for Alpha"]').click()
+        self.assertEqual(page.locator('[data-act="snapshots"]:visible').count(), 0)  # Android device
+        page.keyboard.press("Escape")
+        page.locator('summary[aria-label="More actions for Profile 2"]').click()
+        page.locator('[data-act="snapshots"]:visible').click()
+        dialog = page.get_by_role("dialog", name="Snapshots of Profile 2")
+        self.assertIn("No snapshots yet", dialog.inner_text())
+        dialog.get_by_role("button", name="Take snapshot").click()
+        dialog.get_by_role("button", name="Restore snapshot").wait_for()
+        page.screenshot(path=str(output / "snapshots.png"))
+        session.write_text("signed out")
+        dialog.get_by_role("button", name="Restore snapshot").click()
+        page.wait_for_function("document.querySelector('#toast').textContent === 'Snapshot restored'")
+        self.assertEqual(session.read_text(), "signed in")
+        dialog.get_by_role("button", name="Delete snapshot").click()
+        dialog.get_by_text("No snapshots yet").wait_for()
+        page.keyboard.press("Escape")
+        session.write_text("")  # the storage check below expects no other data
+        page.set_viewport_size({"width": 390, "height": 844})
 
     def check_paging_and_storage(self, page, output):
         from antidetect import config, db
