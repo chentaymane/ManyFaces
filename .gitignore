@@ -12,6 +12,9 @@ browser/
 package.log
 build.log
 
+# Rust
+target/
+
 # Python
 __pycache__/
 *.py[cod]

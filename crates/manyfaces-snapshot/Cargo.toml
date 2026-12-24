@@ -1,0 +1,15 @@
+[package]
+name = "manyfaces-snapshot"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.88"
+description = "Parallel zip archiver for ManyFaces profile snapshots"
+publish = false
+
+[dependencies]
+zip = { version = "8", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true

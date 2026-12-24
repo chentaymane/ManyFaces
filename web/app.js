@@ -247,6 +247,7 @@ function renderList(profiles) {
           <summary aria-label="More actions for ${esc(p.name)}">More</summary>
           <div class="action-list">
             <button data-act="cookies" data-id="${p.id}">Manage cookies</button>
+            ${p.engine === "android" ? "" : `<button data-act="snapshots" data-id="${p.id}">Snapshots</button>`}
             <button data-act="clone" data-id="${p.id}">Clone profile</button>
             <button data-act="randomize" data-id="${p.id}" ${p.running ? 'disabled title="Stop this profile before randomizing"' : ""}>Randomize fingerprint and cookies</button>
             <button class="danger" data-act="delete" data-id="${p.id}">Delete profile</button>
@@ -509,7 +510,7 @@ $("#bulk-bar").addEventListener("click", async (e) => {
     } catch (err) { toast(err.message, "err"); }
     return;
   }
-  if (act === "delete" && !confirm(`Delete ${ids.length} profile(s) and all their data?`)) return;
+  if (act === "delete" && !confirm(`Delete ${ids.length} profile(s), their data and their snapshots?`)) return;
   if (act === "randomize" && !confirm(`Regenerate fingerprint + cookies for ${ids.length} profile(s)?`)) return;
   b.disabled = true; const lbl = b.textContent; b.textContent = "…";
   let ok = 0, fail = 0, fitErr = null;
@@ -550,7 +551,7 @@ $("#profiles-body").addEventListener("click", async (e) => {
       await api(`/api/profiles/${id}/stop`, { method: "POST" });
       toast("Profile stopped");
     } else if (act === "delete") {
-      if (!confirm("Delete this profile and all its data?")) return;
+      if (!confirm("Delete this profile, its data and its snapshots?")) return;
       await api(`/api/profiles/${id}`, { method: "DELETE" });
       toast("Deleted");
     } else if (act === "clone") {
@@ -564,6 +565,8 @@ $("#profiles-body").addEventListener("click", async (e) => {
       return await openEditor(id);
     } else if (act === "cookies") {
       return await openCookies(id);
+    } else if (act === "snapshots") {
+      return await openSnapshots(id);
     }
     loadProfiles();
   } catch (err) {
@@ -1285,6 +1288,61 @@ $("#cookie-clear").addEventListener("click", async () => {
     refreshCookieInfo();
   } catch (e) { toast(e.message, "err"); }
 });
+
+// ---------------------------------------------------------------- snapshots ---
+let snapshotProfile = null;
+
+async function refreshSnapshots() {
+  const { id } = snapshotProfile;
+  const snapshots = await api(`/api/profiles/${id}/snapshots`);
+  if (snapshotProfile.id !== id) return;  // another profile was opened meanwhile
+  $("#snapshot-list").innerHTML = snapshots.map((s) => {
+    const when = esc(new Date(s.created_at).toLocaleString([], { dateStyle: "medium", timeStyle: "short" }));
+    return `<li><div>${when}<div class="sub">${formatSize(s.bytes)}</div></div>
+      <button class="sm" data-snapshot="restore" data-id="${esc(s.id)}" aria-label="Restore snapshot from ${when}">Restore</button>
+      <button class="sm danger" data-snapshot="delete" data-id="${esc(s.id)}" aria-label="Delete snapshot from ${when}">Delete</button></li>`;
+  }).join("") || '<li class="empty">No snapshots yet.</li>';
+}
+
+async function openSnapshots(id) {
+  snapshotProfile = allProfiles.find((p) => p.id === id);
+  $("#snapshot-title").textContent = `Snapshots of ${snapshotProfile.name}`;
+  await refreshSnapshots();
+  $("#snapshot-modal").showModal();
+}
+
+// Run one snapshot action with the dialog's buttons disabled: they'd only be refused.
+async function snapshotAction(button, label, path, method, done) {
+  const text = button.textContent;
+  const buttons = $$("#snapshot-list button, #snapshot-create");
+  buttons.forEach((b) => { b.disabled = true; });
+  button.textContent = label;
+  try {
+    await api(`/api/profiles/${snapshotProfile.id}/snapshots${path}`, { method });
+    toast(done);
+    await refreshSnapshots();
+  } catch (err) {
+    toast(err.message, "err");
+  } finally {
+    button.textContent = text;
+    buttons.forEach((b) => { b.disabled = false; });
+  }
+}
+
+$("#snapshot-create").addEventListener("click", (e) =>
+  snapshotAction(e.currentTarget, "Saving…", "", "POST", "Snapshot saved"));
+$("#snapshot-list").addEventListener("click", async (e) => {
+  const button = e.target.closest("[data-snapshot]");
+  if (!button) return;
+  const path = `/${button.dataset.id}`;
+  if (button.dataset.snapshot === "delete") {
+    if (confirm("Delete this snapshot? This can't be undone.")) await snapshotAction(button, "Deleting…", path, "DELETE", "Snapshot deleted");
+  } else if (confirm("Replace this profile's current settings, logins and site data with this snapshot?")) {
+    await snapshotAction(button, "Restoring…", `${path}/restore`, "POST", "Snapshot restored");
+    loadProfiles();
+  }
+});
+for (const id of ["#snapshot-close", "#snapshot-done"]) $(id).addEventListener("click", () => $("#snapshot-modal").close());
 
 // --------------------------------------------------------- profile import ---
 $("#import-btn").addEventListener("click", () => $("#import-file").click());

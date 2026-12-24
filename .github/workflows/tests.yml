@@ -4,6 +4,9 @@ on:
   push:
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   test:
     runs-on: ${{ matrix.os }}
@@ -27,6 +30,12 @@ jobs:
         run: |
           go test ./...
           go build -trimpath -o ./build/bin/ ./cmd/manyfaces-storage
+      - name: Test and build the snapshot archiver
+        shell: bash
+        run: |
+          cargo test --locked --manifest-path crates/manyfaces-snapshot/Cargo.toml
+          cargo build --locked --release --manifest-path crates/manyfaces-snapshot/Cargo.toml
+          find crates/manyfaces-snapshot/target/release -maxdepth 1 \( -name manyfaces-snapshot -o -name manyfaces-snapshot.exe \) -exec cp {} build/bin/ \;
       - name: Install API test dependencies
         run: python -m pip install fastapi 'httpx[socks]' requests uvicorn
       - name: Run offline regressions

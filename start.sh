@@ -8,8 +8,10 @@
 set -e
 cd "$(dirname "$0")"
 
-# Pick a Python: prefer python3, fall back to python.
-if command -v python3 >/dev/null 2>&1; then
+# Pick a Python: the quick start's virtual environment, then python3, then python.
+if [ -x .venv/bin/python ]; then
+  PY=.venv/bin/python
+elif command -v python3 >/dev/null 2>&1; then
   PY=python3
 elif command -v python >/dev/null 2>&1; then
   PY=python

@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import os
 import platform
+import shlex
 import shutil
 import socket
 import subprocess
@@ -28,6 +29,7 @@ import threading
 import time
 import urllib.request
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Callable, Optional
 
@@ -606,10 +608,14 @@ class AndroidSession:
     def _boot(self, start_url: str) -> None:
         try:
             self._launch(start_url)
+            if self._stopping:
+                self.stop()  # stopped while a later boot step was still starting things
+                return
             self.state = "running"
         except Exception as exc:  # noqa: BLE001
-            self.error = str(exc)
-            self.state = "error"
+            if not self._stopping:  # a boot the user cancelled isn't a failure
+                self.error = str(exc)
+                self.state = "error"
             try:
                 self.stop()
             except Exception:  # noqa: BLE001
@@ -644,6 +650,10 @@ class AndroidSession:
         avd_home().mkdir(parents=True, exist_ok=True)
         self.boot_log_path = avd_home() / f"{name}.boot.log"
         self._logf = open(self.boot_log_path, "w", encoding="utf-8", errors="replace")
+        if self._stopping:
+            # Stopped while the AVD was being created: there was no process to kill
+            # then, and starting one now would leave an invisible device running.
+            raise RuntimeError("Stopped before the device started")
         self.proc = subprocess.Popen(
             args, env=_tool_env(),
             stdout=self._logf, stderr=subprocess.STDOUT,
@@ -773,8 +783,10 @@ class AndroidSession:
         for attempt in range(3):
             try:
                 # Generic VIEW intent → opens the image's default browser (Chrome on Play images).
+                # adb joins its arguments into one command line for the device's shell,
+                # so an unquoted "&" would cut the URL short and run the rest.
                 r = self._adb("shell", "am", "start", "-a", "android.intent.action.VIEW",
-                              "-d", url, timeout=20)
+                              "-d", shlex.quote(url), timeout=20)
                 if "Error" not in (r.stderr or "") and "Error" not in (r.stdout or ""):
                     return
             except Exception:  # noqa: BLE001
@@ -875,8 +887,10 @@ class AndroidManager:
     def stop_all(self) -> None:
         with self._lock:
             ids = list(self._sessions)
-        for pid in ids:
-            self.stop(pid)
+        # Each stop waits for its browser to close; waiting in turn would make
+        # shutdown take that long times the number of open profiles.
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            list(pool.map(self.stop, ids))
 
 
 manager = AndroidManager()

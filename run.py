@@ -10,7 +10,6 @@ never collide with a leftover instance.
 from __future__ import annotations
 
 import os
-import socket
 import sys
 import threading
 import time
@@ -25,19 +24,7 @@ if not getattr(sys, "frozen", False):
 import uvicorn
 
 from antidetect import config
-
-
-def _choose_port(host: str, preferred: int) -> int:
-    """Return the preferred port if free, otherwise an OS-assigned free one."""
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        try:
-            s.bind((host, preferred))
-            return preferred
-        except OSError:
-            pass
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.bind((host, 0))
-        return s.getsockname()[1]
+from antidetect.net import base_url, choose_port
 
 
 def _open_browser(url: str) -> None:
@@ -46,16 +33,17 @@ def _open_browser(url: str) -> None:
 
 def main() -> None:
     config.ensure_dirs()
-    config.PORT = _choose_port(config.HOST, config.PORT)
+    config.PORT = choose_port(config.HOST, config.PORT)
+    address = base_url(config.HOST, config.PORT)
     # Cache-bust the URL so the browser can never show a stale first-run page.
-    url = f"http://{config.HOST}:{config.PORT}/?v={int(time.time())}"
+    url = f"{address}/?v={int(time.time())}"
 
     if "--no-open" not in sys.argv:
         threading.Timer(1.5, _open_browser, args=(url,)).start()
 
     print("=" * 56)
     print("  ManyFaces is running.")
-    print(f"  Open this in your browser:  http://{config.HOST}:{config.PORT}")
+    print(f"  Open this in your browser:  {address}")
     print("  Keep this window open while using the app. Ctrl+C to stop.")
     print("=" * 56)
 

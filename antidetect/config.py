@@ -67,8 +67,21 @@ PORT = int(os.environ.get("ANTIDETECT_PORT", "8000"))
 
 def ensure_dirs() -> None:
     """Create all data directories if they do not exist."""
-    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    # Profiles hold live sessions and proxy passwords: keep other local users out.
+    DATA_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
     PROFILES_DIR.mkdir(parents=True, exist_ok=True)
+    make_private(PROFILES_DIR, 0o700)
+
+
+def make_private(path: Path, mode: int) -> None:
+    """Restrict a file or folder to its owner (POSIX; Windows inherits the home ACL)."""
+    if os.name != "posix":
+        return
+    try:
+        if path.stat().st_mode & 0o077:
+            path.chmod(mode)
+    except OSError:
+        pass  # e.g. not created yet, or a filesystem without permissions
 
 
 def profile_path(profile_id: str) -> Path:

@@ -8,7 +8,9 @@ formats) into `Proxy` objects for the per-profile pool used by random/rotate mod
 from __future__ import annotations
 
 import asyncio
+import ssl
 import time
+from functools import lru_cache
 from typing import Any
 from urllib.parse import quote, unquote, urlsplit
 
@@ -81,6 +83,13 @@ def parse_list(text: str, default_type: str = "http") -> list[Proxy]:
     return out
 
 
+@lru_cache(maxsize=1)
+def _tls() -> ssl.SSLContext:
+    """One shared TLS context: loading the CA bundle takes ~20 ms, and httpx would
+    otherwise do it twice per proxy, on the event loop."""
+    return httpx.create_ssl_context()
+
+
 async def test(proxy: Proxy, timeout: float = _TIMEOUT) -> dict[str, Any]:
     if not proxy.is_set:
         return {"ok": False, "error": "Proxy host/port not set"}
@@ -92,7 +101,9 @@ async def test(proxy: Proxy, timeout: float = _TIMEOUT) -> dict[str, Any]:
 
     start = time.perf_counter()
     try:
-        async with httpx.AsyncClient(proxy=proxy_url, timeout=timeout) as client:
+        # Only an HTTPS proxy takes its own TLS context (httpx rejects it on others).
+        via = httpx.Proxy(proxy_url, ssl_context=_tls() if scheme == "https" else None)
+        async with httpx.AsyncClient(proxy=via, verify=_tls(), timeout=timeout) as client:
             resp = await client.get(_ECHO_URL)
             resp.raise_for_status()
             info = resp.json()

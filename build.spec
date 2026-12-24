@@ -17,9 +17,10 @@ _icon = "assets/icon.ico" if sys.platform == "win32" else None
 
 datas = [("web", "web")]
 binaries = []
-storage_helper = Path("build/bin") / ("manyfaces-storage.exe" if sys.platform == "win32" else "manyfaces-storage")
-if storage_helper.is_file():
-    binaries.append((str(storage_helper), "."))
+for name in ("manyfaces-storage", "manyfaces-snapshot"):  # optional native helpers
+    helper = Path("build/bin") / (f"{name}.exe" if sys.platform == "win32" else name)
+    if helper.is_file():
+        binaries.append((str(helper), "."))
 hiddenimports = []
 
 # Packages that ship data files and/or dynamic submodules. Camoufox 0.5+ generates

@@ -37,6 +37,7 @@ def _connect():
         conn.execute("PRAGMA busy_timeout=10000")
         conn.execute("PRAGMA journal_mode=WAL")
         conn.execute(_SCHEMA)
+        config.make_private(config.DB_PATH, 0o600)
         with conn:
             yield conn
     finally:
@@ -53,16 +54,21 @@ def _now() -> str:
 
 
 def create(profile: Profile) -> Profile:
-    now = _now()
-    profile.created_at = now
-    profile.updated_at = now
+    return create_many([profile])[0]
+
+
+def create_many(profiles: list[Profile]) -> list[Profile]:
+    """Insert profiles in one transaction: all of them are saved, or none."""
+    for profile in profiles:
+        # One timestamp each keeps "newest first" in creation order.
+        profile.created_at = profile.updated_at = _now()
     with _connect() as conn:
-        conn.execute(
+        conn.executemany(
             "INSERT INTO profiles (id, name, data, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
-            (profile.id, profile.name, profile.model_dump_json(), now, now),
+            [(p.id, p.name, p.model_dump_json(), p.created_at, p.updated_at) for p in profiles],
         )
         conn.commit()
-    return profile
+    return profiles
 
 
 def list_all() -> list[Profile]:

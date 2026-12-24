@@ -261,6 +261,10 @@ legend { color: var(--text); font-size: 12.5px; font-weight: 600; padding: 0 8px
 .pool-item .ps { white-space: nowrap; font-size: 12px; }
 .pool-item .ps.ok { color: var(--green); }
 .pool-item .ps.bad { color: var(--red); }
+.snapshot-list { list-style: none; margin: 14px 0 0; padding: 0; }
+.snapshot-list li { display: flex; align-items: center; gap: 8px; padding: 10px 0; border-top: 1px solid var(--border); }
+.snapshot-list li > div { flex: 1; min-width: 0; }
+.snapshot-list .empty { padding: 18px 0; color: var(--muted); }
 
 .fp-preview { background: var(--bg-2); border: 1px solid var(--border); border-radius: 10px; padding: 14px; font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 12px; color: var(--muted); white-space: pre-wrap; word-break: break-word; }
 
